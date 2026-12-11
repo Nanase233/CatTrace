@@ -2,6 +2,31 @@
   "_comment": "模型登记表。每个人加模型必须来这里登记，联调时按这个版本对齐。模型文件本身不进 Git（见 .gitignore）。",
   "contract_version": "1.0",
   "models": {
+    "catdetect": {
+      "owner": "猫体检测",
+      "path": "models/",
+      "current": "yolov8n_320.onnx",
+      "runtime_class": "modules.detect:CatDetector",
+      "format": "onnx（单文件，无外部权重）",
+      "source": "ultralytics yolov8n.pt 官方权重，零训练直接导出",
+      "license": "AGPL-3.0（ultralytics 上游许可，商用前需评估）",
+      "input": "RGB 图像，letterbox 到 320x320（灰边 114），NCHW float32 /255",
+      "output": "float32 [1,84,2100]，84 = 4 box + 80 类；只取 class_id=15 (cat)",
+      "opset": 17,
+      "conf_threshold": 0.25,
+      "iou_threshold": 0.45,
+      "note": "只给整只猫框，不含关键点，也不是猫脸框；下游按框裁单只猫再判剪耳",
+      "variants": {
+        "yolov8n_320": {
+          "file": "yolov8n_320.onnx",
+          "input_size": 320,
+          "size_mb": 12.14,
+          "md5": "8c31927ed1f5960aedd9546b1eb02aad",
+          "use": "树莓派默认（CPU 推理）",
+          "fetch": "python scripts/fetch_yolo.py"
+        }
+      }
+    },
     "catface": {
       "owner": "猫脸模块",
       "path": "models/catface/",

@@ -20,6 +20,7 @@ _SCHEMA_DIR = Path(__file__).resolve().parents[2] / "v1"
 
 SCHEMAS = {
     "frame_packet": "frame_packet.schema.json",
+    "cat_detection": "cat_detection.schema.json",
     "cat_face": "cat_face.schema.json",
     "ear_notch": "ear_notch.schema.json",
     "detection_event": "detection_event.schema.json",

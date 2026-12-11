@@ -39,6 +39,7 @@ packages = [
     "modules.camera",
     "modules.camera.sources",
     "modules.catface",
+    "modules.detect",
     "modules.earnotch",
     "mocks",
     "pipeline",

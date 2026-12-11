@@ -3,11 +3,13 @@
 from .interfaces import CatFaceModule, EarNotchModule
 from .models import (
     ACTION_EVENT,
+    CAT_DETECTION,
     CAT_FACE,
     DETECTION_EVENT,
     EAR_NOTCH,
     FRAME_PACKET,
     ActionEvent,
+    CatDetection,
     CatFace,
     ContractBase,
     DetectionEvent,
@@ -39,8 +41,8 @@ from .validate import (
 )
 
 __all__ = [
-    "ACTION_EVENT", "CAT_FACE", "DETECTION_EVENT", "EAR_NOTCH", "FRAME_PACKET",
-    "ActionEvent", "CatFace", "ContractBase", "DetectionEvent", "EarNotch", "EarSide",
+    "ACTION_EVENT", "CAT_DETECTION", "CAT_FACE", "DETECTION_EVENT", "EAR_NOTCH", "FRAME_PACKET",
+    "ActionEvent", "CatDetection", "CatFace", "ContractBase", "DetectionEvent", "EarNotch", "EarSide",
     "Evidence", "EventCat", "EventNeutered", "FramePacket", "HeadPose", "Identity",
     "Landmarks", "NeuteredVerdict", "Quality", "SourceInfo", "Votes",
     "new_id", "utcnow",
