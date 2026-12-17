@@ -108,6 +108,22 @@ def test_side_is_skipped_when_roi_too_small(tmp_path) -> None:
     assert EarNotchModel(min_ear_px=10_000)._estimate_side(image, face, 0.9) is None
 
 
+def test_probs_honours_metadata_flags() -> None:
+    """ultralytics 导出已是概率时不能再 softmax；logits 模型保持原行为。"""
+    obj = EarNotchModel.__new__(EarNotchModel)
+    obj.output_activation = "none"
+    raw_probs = np.array([[0.8, 0.2]], dtype=np.float32)
+    out = obj._probs(raw_probs)
+    assert out.shape == (1, 2)
+    assert out[0, 0] == pytest.approx(0.8, abs=1e-6)
+    assert out[0, 1] == pytest.approx(0.2, abs=1e-6)
+
+    obj.output_activation = "softmax"
+    logits = np.array([[0.0, 2.0]], dtype=np.float32)
+    out = obj._probs(logits)
+    assert out[0, 1] == pytest.approx(1.0 / (1.0 + np.exp(-2.0)), abs=1e-6)
+
+
 def test_mask_ear_changes_only_one_side(tmp_path) -> None:
     face = _face(_packet(tmp_path))
     arr = np.zeros((240, 320, 3), dtype=np.uint8)
