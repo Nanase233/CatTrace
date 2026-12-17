@@ -55,11 +55,30 @@ python app.py
 
 ```bash
 cd ~/catvision
+
+# CSI 摄像头（IMX219 等）
 python scripts/pi_phone_demo.py --rotate 180 --port 8000 \
   --stream-fps 8 --fps 2 --threads 1
+
+# USB 摄像头：必须显式 --source usb，否则走 picamera2 只能拿到灰度画面
+python scripts/pi_phone_demo.py --source usb --rotate 180 --port 8000 \
+  --stream-fps 8 --fps 1 --threads 2 --earnotch auto \
+  --earnotch-model models/earnotch_resnet18224_v0.onnx \
+  --detector yolo --detector-model models/yolov8n_320_int8.onnx
 ```
 
 确认能出画面：手机或电脑浏览器打开 `http://<树莓派IP>:8000/`。
+
+**USB 摄像头的三个坑（2026-12 现场踩过）：**
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 画面是黑白的 | picamera2 走 UVC 拿到的是二维灰度数组，JPEG 是 `mode L` | 用 `--source usb` 走 OpenCV V4L2 + MJPG |
+| `/frame.jpg` 恒为 0 字节 | HUD 用 `ImageDraw.Draw(img,"RGBA")` 画在 L 模式图上抛 `mode mismatch` | 已在 `annotate()` 里先 `convert("RGB")`，更新代码即可 |
+| 摄像头时有时无 | USB 重枚举后节点号会漂（video0 → video1） | `--device` 默认 `-1`，按设备名自动探测 |
+
+USB 摄像头对供电敏感，`lsusb` 里能看到设备但 `/dev/video*` 没节点，通常是供电不足
+导致反复重枚举——先按上一节检查 `vcgencmd get_throttled`，再考虑换带供电的 HUB。
 
 树莓派这一侧提供两路画面，别混用：
 
@@ -195,6 +214,36 @@ python app.py
 - 接正式识别时：让 `pipeline.runner` 成为唯一的摄像头持有者，把抽出来的帧同时
   (a) 写 `/dev/shm` 给识别用，(b) 推给 MJPEG 服务。这样画面就是「模型看到的那一帧」，
   演示时可信度最高，也不会两个进程抢摄像头。
+
+### 6.1 加 `--detector yolo` 之后链路长什么样
+
+```
+USB 摄像头 (MJPG 彩色)
+      │  capture_frames 线程：取帧 + 推 /stream（不限速）
+      ▼
+infer_loop 线程（按 --fps 消费最新帧）
+      │
+      ├─ CatDetector (YOLOv8n 320, class_id=15)  ── 没猫 → 直接出 HUD，跳过下面两步
+      │        │ 有猫：取最高分框
+      │        ▼
+      ├─ 按框裁出单只猫（外扩 8%）→ CatClassifier 猫/非猫
+      │        │ 判为猫
+      │        ▼
+      └─ EarNotchModel 剪耳判定 → /frame.jpg（HUD + 框）
+```
+
+Pi 4B / 1GB 实测单帧耗时（2 线程、无并发负载）：
+
+| 环节 | 耗时 |
+|---|---|
+| YOLOv8n 320 FP32 | 494ms |
+| YOLOv8n 320 INT8 | 494ms（Pi4 CPU 没有明显 INT8 加速，只省内存：12.1MB → 3.2MB） |
+| 猫/非猫分类器 | 167ms |
+| 剪耳 convnext_tiny288 | **3140ms**（别在 Pi4 上用） |
+| 剪耳 resnet18_224 | 688ms |
+
+所以默认配置用 `--fps 1`：整条链路约 1.35s/帧，稳定在 0.7 FPS 左右。
+想更快就 `--earnotch off`（只看有没有猫）或降低 YOLO 输入尺寸。
 
 ## 7. 常见问题
 

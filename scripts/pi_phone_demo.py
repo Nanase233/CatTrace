@@ -68,6 +68,8 @@ STATE = {
     "verdict": "starting",
     "p_notch": None,
     "notched": None,
+    "color": None,
+    "p_color": None,
     "ear_enabled": False,
     "history": deque(maxlen=30),
     "jpeg": b"",
@@ -159,6 +161,20 @@ def crop_box(w: int, h: int, frac: float) -> tuple[int, int, int, int]:
     return cx - s // 2, cy - s // 2, cx + s // 2, cy + s // 2
 
 
+def crop_detection(rgb: np.ndarray, det, margin: float = 0.08) -> Image.Image:
+    """按 YOLO 的框裁出单只猫，默认外扩 8% 留点耳朵余量。"""
+    h, w = rgb.shape[:2]
+    x, y, bw, bh = det.bbox
+    mx, my = bw * margin, bh * margin
+    x1 = max(0, int(x - mx))
+    y1 = max(0, int(y - my))
+    x2 = min(w, int(x + bw + mx))
+    y2 = min(h, int(y + bh + my))
+    if x2 <= x1 or y2 <= y1:
+        return Image.fromarray(rgb)
+    return Image.fromarray(rgb[y1:y2, x1:x2])
+
+
 def classify_notch(prob: float, threshold: float, band: float) -> str:
     """三档判定，比较方向与 modules.earnotch 的 `_one()` 保持一致。"""
     if prob > threshold + band:
@@ -178,9 +194,19 @@ def annotate(
     p_notch: float | None = None,
     notch_threshold: float = 0.5,
     notch_band: float = 0.0,
+    color: str | None = None,
+    p_color: float | None = None,
+    boxes: list | None = None,
 ) -> Image.Image:
-    """顶部大字判定 + 右侧概率条；剪耳可用时显示绝育结论和 p_notch。"""
+    """顶部大字判定 + 右侧概率条；剪耳可用时显示绝育结论和 p_notch。
+
+    ``boxes`` 传 YOLO 的检测框时会把每只猫都框出来。
+    """
     img = Image.fromarray(rgb)
+    # 灰度帧（USB 摄像头经 picamera2 会吐二维数组）必须先转 RGB，
+    # 否则 ImageDraw.Draw(img, "RGBA") 直接抛 ValueError: mode mismatch
+    if img.mode != "RGB":
+        img = img.convert("RGB")
     w, h = img.size
     draw = ImageDraw.Draw(img, "RGBA")
     font = get_font(max(18, h // 12), cjk=True)
@@ -191,10 +217,21 @@ def annotate(
     color = VERDICT_COLOR.get(key, (231, 76, 60))
     text = texts.get(key, texts["nocat"])
 
+    # YOLO 的检测框：((x, y, w, h), score)
+    for box, score in boxes or []:
+        bx, by, bw, bh = box
+        draw.rectangle([bx, by, bx + bw, by + bh], outline=(216, 141, 163, 255), width=3)
+        # 框贴顶时标签放到框内，否则会被后面画的顶部条盖住
+        label_y = by + 4 if by < 18 else by - 12
+        draw.text((bx + 4, label_y), f"cat {score:.2f}", font=small,
+                  fill=(216, 141, 163, 255))
+
     # 顶部条
     draw.rectangle([0, 0, w, int(h * 0.16)], fill=(0, 0, 0, 170))
     draw.text((12, int(h * 0.02)), text, font=font, fill=color + (255,))
     second = []
+    if color:
+        second.append(f"color={color}" + (f" {p_color:.2f}" if p_color is not None else ""))
     if p_notch is not None:
         second.append(f"p_notch={p_notch:.3f}")
     second.append(f"p_cat={p_cat:.3f}")
@@ -230,6 +267,76 @@ def encode(img: Image.Image, quality: int = 80) -> bytes:
     return buf.getvalue()
 
 
+def _find_uvc_index() -> int | None:
+    """按 /sys/class/video4linux/*/name 找 UVC 摄像头节点号。
+
+    USB 重新枚举后节点号会漂（现场见过 video0 掉线后回来变成 video1），
+    硬编码序号迟早踩坑，所以优先按设备名找。
+    """
+    base = Path("/sys/class/video4linux")
+    if not base.exists():
+        return None
+    for node in sorted(base.iterdir(), key=lambda p: int(p.name.replace("video", "") or 0)):
+        try:
+            name = (node / "name").read_text(encoding="utf-8").strip().lower()
+        except OSError:
+            continue
+        if "usb" in name and "camera" in name:
+            return int(node.name.replace("video", ""))
+    return None
+
+
+def _open_usb(args):
+    """USB / UVC 摄像头：OpenCV V4L2 + MJPG。
+
+    为什么不走 picamera2：UVC 设备经 libcamera 常常只能拿到二维灰度数组
+    （现场实测 /stream 的 JPEG 是 mode L，三通道数值完全相同），模型精度和 HUD
+    都吃亏。V4L2 + MJPG 能拿到真彩色，640x480 实测 20fps。
+    """
+    try:
+        import cv2
+    except ImportError as exc:
+        raise RuntimeError("USB 摄像头需要 opencv：pip install opencv-python-headless") from exc
+
+    candidates: list[int] = []
+    if args.device is not None and args.device >= 0:
+        candidates.append(args.device)
+    else:
+        auto = _find_uvc_index()
+        if auto is not None:
+            candidates.append(auto)
+        candidates += [i for i in range(5) if i not in candidates]
+
+    cap = None
+    used = None
+    for idx in candidates:
+        probe = cv2.VideoCapture(idx, cv2.CAP_V4L2)
+        if probe.isOpened():
+            cap, used = probe, idx
+            break
+        probe.release()
+    if cap is None:
+        raise RuntimeError(f"打不开 USB 摄像头（试过节点 {candidates}）")
+
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
+    cap.set(cv2.CAP_PROP_FPS, max(args.stream_fps, 10.0))
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # 只留最新一帧，避免读到的越来越旧
+    log(f"USB 摄像头已启动 /dev/video{used} {args.width}x{args.height} MJPG")
+
+    def frame():
+        ok, bgr = cap.read()
+        if not ok or bgr is None:
+            raise RuntimeError("USB 摄像头读帧失败")
+        return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+    def close():
+        cap.release()
+
+    return frame, close
+
+
 def open_camera(args):
     """返回一个 frame() -> RGB ndarray 的函数。"""
     if args.source.startswith("file:"):
@@ -241,6 +348,9 @@ def open_camera(args):
                 return np.asarray(im.convert("RGB").resize((args.width, args.height)))
 
         return frame, (lambda: None)
+
+    if args.source == "usb":
+        return _open_usb(args)
 
     from picamera2 import Picamera2
 
@@ -320,7 +430,7 @@ def capture_frames(args, frame_fn) -> None:
             time.sleep(wait)  # 按 --stream-fps 限速，同时保证 libcamera 有人 dequeue
 
 
-def infer_loop(args, clf, notch) -> None:
+def infer_loop(args, clf, notch, detector=None, color_clf=None) -> None:
     fps_smooth = 0.0
     last = time.perf_counter()
     last_seq = 0
@@ -335,19 +445,44 @@ def infer_loop(args, clf, notch) -> None:
 
         try:
             h, w = rgb.shape[:2]
-            x0, y0, x1, y1 = crop_box(w, h, args.crop)
-            roi = Image.fromarray(rgb[y0:y1, x0:x1])
+            detections = []
+            boxes = []
+            if detector is not None:
+                detections = detector.detect(rgb, packet_id=f"live-{seq}")
+                boxes = [(tuple(d.bbox), d.det_score) for d in detections]
 
-            p_cat = float(clf.predict_proba(roi)[0])
-            label = "cat" if p_cat >= args.threshold else "notcat"
+            if detections:
+                # 有猫：按得分最高的那只裁出来再判，比整帧判断少受背景干扰
+                best = max(detections, key=lambda d: d.det_score)
+                roi = crop_detection(rgb, best)
+                p_cat = float(clf.predict_proba(roi)[0])
+                label = "cat" if p_cat >= args.threshold else "notcat"
+            elif detector is not None:
+                # YOLO 说没猫：分类器和剪耳都不用跑，省一半算力
+                roi = None
+                p_cat = 0.0
+                label = "notcat"
+            else:
+                x0, y0, x1, y1 = crop_box(w, h, args.crop)
+                roi = Image.fromarray(rgb[y0:y1, x0:x1])
+                p_cat = float(clf.predict_proba(roi)[0])
+                label = "cat" if p_cat >= args.threshold else "notcat"
+
             p_notch = None
             verdict = None
-            if label == "cat" and notch is not None:
+            if label == "cat" and notch is not None and roi is not None:
                 try:
                     p_notch = float(notch.predict_image(roi))
                     verdict = classify_notch(p_notch, notch.threshold, notch.band)
                 except Exception as exc:  # 单帧失败不该拖垮整条流
                     log(f"剪耳推理失败，跳过本帧：{exc}")
+            color = None
+            p_color = None
+            if label == "cat" and color_clf is not None and roi is not None:
+                try:
+                    color, p_color, _ = color_clf.predict(roi)
+                except Exception as exc:
+                    log(f"花色推理失败，跳过本帧：{exc}")
             luma = float(rgb.mean())
 
             now = time.perf_counter()
@@ -365,6 +500,9 @@ def infer_loop(args, clf, notch) -> None:
                 p_notch=p_notch,
                 notch_threshold=notch.threshold if notch else 0.5,
                 notch_band=notch.band if notch else 0.0,
+                color=color,
+                p_color=p_color,
+                boxes=boxes,
             )
             jpg = encode(img)
 
@@ -378,6 +516,8 @@ def infer_loop(args, clf, notch) -> None:
                 STATE["raw"] = rgb
                 STATE["p_notch"] = p_notch
                 STATE["notched"] = None if verdict in (None, "uncertain") else verdict == "notched"
+                STATE["color"] = color
+                STATE["p_color"] = round(p_color, 4) if p_color is not None else None
                 STATE["verdict"] = verdict or ("nocat" if label != "cat" else "cat")
                 STATE["history"].appendleft(
                     {
@@ -470,6 +610,7 @@ PAGE = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
   <h1>猫识别 · 剪耳（绝育）判定</h1>
   <span class="pill">判定：<span id="lab">--</span></span>
   <span class="pill" id="neuPill" style="display:none">绝育：<span id="neu">--</span></span>
+  <span class="pill" id="colorPill" style="display:none">花色：<span id="color">--</span></span>
   <span class="pill">p_cat：<span id="p">--</span></span>
   <span class="pill"><span id="fps">--</span> FPS</span>
   <span class="pill">帧数 <span id="n">0</span></span>
@@ -502,29 +643,57 @@ const NEU_TEXT = {notched: '已剪耳 · 已绝育', intact: '未剪耳 · 未�
                   uncertain: '看不清 · 不下结论', nocat: '没有猫', cat: '—'};
 const NEU_SHORT = {notched: '已剪耳', intact: '未剪耳', uncertain: '看不清', nocat: '—', cat: ''};
 
-// 用轮询单帧代替 MJPEG 长连接：连接断了能自己恢复，不会永远卡在旧帧上
-function pull(){
-  const t = Date.now();
-  const url = '/frame.jpg?t=' + t;
-  const probe = new Image();
-  probe.onload = () => {
-    img.src = url;
-    lastOk = Date.now();
-    document.getElementById('link').textContent = '● 在线';
-    document.getElementById('link').style.color = '#2ecc71';
-    if (kstatus) kstatus.className = 'ok';
-  };
-  probe.onerror = () => {
-    document.getElementById('link').textContent = '● 断线重连中';
-    document.getElementById('link').style.color = '#e74c3c';
-    if (kstatus) { kstatus.className = ''; kstatus.textContent = '断线重连中…'; }
-  };
-  probe.src = url;
+// 用轮询单帧代替 MJPEG 长连接：连接断了能自己恢复，不会永远卡在旧帧上。
+// 现场 WiFi 带宽很紧：先看 /stats 的 frames，只有推理出了新帧才下载 /frame.jpg；
+// 同一时刻最多只允许一个图片请求在途，避免慢连接下请求越积越多、浏览器连接被占满。
+let pulling = false;
+let lastFrames = -1;
+let pullTimer = 0;
+
+function setLink(text, color, kioskClass, kioskText){
+  const link = document.getElementById('link');
+  link.textContent = text;
+  link.style.color = color;
+  if (kstatus) {
+    kstatus.className = kioskClass;
+    if (kioskText !== undefined) kstatus.textContent = kioskText;
+  }
 }
 
-async function tick(){
+function pull(){
+  if (pulling) return;
+  pulling = true;
+  const url = '/frame.jpg?t=' + Date.now();
+  clearTimeout(pullTimer);
+  img.onload = () => {
+    clearTimeout(pullTimer);
+    pulling = false;
+    lastOk = Date.now();
+    setLink('● 在线', '#2ecc71', 'ok');
+  };
+  img.onerror = () => {
+    clearTimeout(pullTimer);
+    pulling = false;
+    lastFrames = -1;  // 下一轮 /stats 再试这张
+    setLink('● 断线重连中', '#e74c3c', '', '断线重连中…');
+  };
+  pullTimer = setTimeout(() => {
+    if (!pulling) return;
+    img.onload = img.onerror = null;
+    img.src = '';
+    pulling = false;
+    lastFrames = -1;
+    setLink('● 加载超时，重试中', '#e74c3c', '', '画面加载超时，重试中…');
+  }, 8000);
+  img.src = url;
+}
+
+async function refresh(){
+  const ac = new AbortController();
+  const cut = setTimeout(() => ac.abort(), 5000);
   try{
-    const r = await fetch('/stats'); const d = await r.json();
+    const r = await fetch('/stats', {cache: 'no-store', signal: ac.signal});
+    const d = await r.json();
     const lab = document.getElementById('lab');
     lab.textContent = d.label === 'cat' ? 'CAT（是猫）' : 'NOT CAT（不是猫）';
     lab.className = d.label === 'cat' ? 'cat' : 'notcat';
@@ -542,6 +711,17 @@ async function tick(){
         : (d.verdict === 'intact' ? 'intact' : '');
     }
 
+    const colorPill = document.getElementById('colorPill');
+    if (colorPill) {
+      if (d.color) {
+        colorPill.style.display = '';
+        document.getElementById('color').textContent =
+          d.color + (d.p_color != null ? ' ' + d.p_color.toFixed(2) : '');
+      } else {
+        colorPill.style.display = 'none';
+      }
+    }
+
     const w = document.getElementById('warn');
     if (d.luma < 25) {
       w.textContent = '⚠️ 画面几乎全黑（亮度 ' + d.luma.toFixed(0) + '/255）：镜头可能被挡住了，或者手机贴太近把镜头盖住了。';
@@ -556,13 +736,17 @@ async function tick(){
     document.getElementById('hist').innerHTML = d.history.map(h =>
       `<tr><td>${h.t.toFixed(1)}s</td><td class="${h.label}">${h.label.toUpperCase()}</td><td>${h.p_cat.toFixed(4)}</td><td class="${h.verdict}">${NEU_SHORT[h.verdict] || ''}</td></tr>`
     ).join('');
-  }catch(e){}
+
+    if (d.frames !== lastFrames) {  // 只有推理出新帧才拉图
+      lastFrames = d.frames;
+      pull();
+    }
+  }catch(e){}finally{ clearTimeout(cut); }
+  setTimeout(refresh, 600);
 }
 async function snap(){ await fetch('/snapshot', {method:'POST'}); alert('已保存到 /dev/shm/shots'); }
 
-setInterval(pull, 250);      // 画面 4 次/秒
-setInterval(tick, 1000);     // 数字 1 次/秒
-pull(); tick();
+refresh();
 </script></body></html>"""
 
 
@@ -593,6 +777,8 @@ class Handler(BaseHTTPRequestHandler):
                     "verdict": STATE["verdict"],
                     "p_notch": STATE["p_notch"],
                     "notched": STATE["notched"],
+                    "color": STATE["color"],
+                    "p_color": STATE["p_color"],
                     "ear_enabled": STATE["ear_enabled"],
                     "history": list(STATE["history"]),
                 }
@@ -670,7 +856,10 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="models/cat_vs_notcat.onnx")
-    ap.add_argument("--source", default="csi", help="csi 或 file:<图片路径>（测试用）")
+    ap.add_argument("--source", default="csi",
+                    help="csi / usb / file:<图片路径>（测试用）")
+    ap.add_argument("--device", type=int, default=-1,
+                    help="USB 摄像头序号，-1=按设备名自动探测（USB 重枚举后节点号会漂）")
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--height", type=int, default=480)
     ap.add_argument("--fps", type=float, default=5.0, help="推理帧率上限")
@@ -688,8 +877,15 @@ def main() -> int:
                     help="剪耳 ONNX 路径；留空按平台自动选（Pi 用 resnet18）")
     ap.add_argument("--notch-threshold", type=float, default=None, help="覆盖权重里的剪耳阈值")
     ap.add_argument("--notch-band", type=float, default=None, help="覆盖不确定带宽度")
+    ap.add_argument("--color-model", default="",
+                    help="花色 7 分类 ONNX 路径；留空=不做花色分类")
     ap.add_argument("--no-tta", action="store_true",
                     help="关掉剪耳模型的水平翻转 TTA（快一倍，但阈值是按 TTA 校准的）")
+    ap.add_argument("--detector", default="off", choices=("off", "yolo"),
+                    help="先用 YOLOv8n 找猫再判剪耳；off=沿用整帧判断")
+    ap.add_argument("--detector-model", default="",
+                    help="YOLO ONNX 路径，留空自动找 models/yolov8n_320.onnx")
+    ap.add_argument("--det-conf", type=float, default=0.25, help="YOLO 置信度阈值")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--stall-timeout", type=float, default=60.0,
@@ -724,12 +920,36 @@ def main() -> int:
                 f"thr={notch.threshold:.2f}±{notch.band:.2f} tta={notch.tta}"
             )
 
+    color_clf = None
+    if args.color_model:
+        try:
+            from modules.catface.color_classifier import ColorClassifier
+
+            color_clf = ColorClassifier(args.color_model, intra_op_threads=args.threads)
+            log(f"花色模型 {color_clf.model_path}")
+        except Exception as exc:
+            log(f"花色模型不可用，跳过花色：{exc}")
+
     with STATE_LOCK:
         STATE["ear_enabled"] = notch is not None
 
+    detector = None
+    if args.detector == "yolo":
+        from modules.detect import CatDetector
+
+        detector = CatDetector(
+            args.detector_model or None,
+            conf_thres=args.det_conf,
+            intra_op_threads=args.threads,
+        )
+        log(
+            f"猫体检测 {detector.model_path.name} input={detector.input_size} "
+            f"conf={detector.conf_thres}"
+        )
+
     frame_fn, close_fn = open_camera(args)
     threading.Thread(target=capture_frames, args=(args, frame_fn), daemon=True).start()
-    threading.Thread(target=infer_loop, args=(args, clf, notch), daemon=True).start()
+    threading.Thread(target=infer_loop, args=(args, clf, notch, detector, color_clf), daemon=True).start()
 
     if args.stall_timeout > 0:
         threading.Thread(

@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 FRAME_PACKET = "catvision.frame_packet/1.0"
+CAT_DETECTION = "catvision.cat_detection/1.0"
 CAT_FACE = "catvision.cat_face/1.0"
 EAR_NOTCH = "catvision.ear_notch/1.0"
 DETECTION_EVENT = "catvision.detection_event/1.0"
@@ -119,6 +120,40 @@ class FramePacket(ContractBase):
             image_sha1=image_sha1,
             source=source,
         )
+
+
+# --------------------------------------------------------------------------- #
+# 1.5 CatDetection  ——  猫体检测模块 → 猫脸 / 耳标模块
+# --------------------------------------------------------------------------- #
+
+
+class CatDetection(ContractBase):
+    """单只猫的整只猫框（YOLOv8n，COCO class 15 = cat）。
+
+    和 ``CatFace`` 的分工：这里只回答"猫在哪"，不含关键点，也不是猫脸框。
+    下游拿它裁出单只猫，再做剪耳判断——比整帧判断少受背景干扰。
+    """
+
+    schema_: Literal["catvision.cat_detection/1.0"] = Field(
+        default=CAT_DETECTION, alias="schema"
+    )
+    packet_id: str
+    det_id: str
+    bbox: list[float] = Field(description="[x, y, w, h] 像素，左上角 + 宽高")
+    det_score: float = Field(ge=0, le=1)
+    class_id: Literal[15] = 15
+    model_version: str
+    image_size: list[int] = Field(description="[width, height] 原图尺寸")
+
+    @model_validator(mode="after")
+    def _check_bbox(self):
+        if len(self.bbox) != 4:
+            raise ValueError("bbox 必须是 [x, y, w, h] 四个数")
+        if self.bbox[2] <= 0 or self.bbox[3] <= 0:
+            raise ValueError("bbox 的宽高必须为正")
+        if len(self.image_size) != 2:
+            raise ValueError("image_size 必须是 [width, height]")
+        return self
 
 
 # --------------------------------------------------------------------------- #

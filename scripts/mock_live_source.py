@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """本地假摄像头：模拟树莓派的 MJPEG 推流 + /stats 识别状态，用来联调网页直播。
 
 没有树莓派也能验证「Flask 代理 → 网页直播间」这条链路到底通不通：
@@ -158,7 +157,7 @@ def build_frame(size: tuple[int, int], phase: float, verdict: str) -> bytes:
     stamp = datetime.now().strftime("%H:%M:%S")
     label = {"cat": "MOCK CAM - cat 0.97", "notcat": "MOCK CAM - no cat", "starting": "MOCK CAM - starting"}[verdict]
     draw.rectangle([(0, 0), (width, 34)], fill=(40, 32, 34))
-    draw.text((10, 10), "%s | %s" % (label, stamp), fill=(246, 238, 234))
+    draw.text((10, 10), f"{label} | {stamp}", fill=(246, 238, 234))
 
     buf = BytesIO()
     img.save(buf, format="JPEG", quality=78)
@@ -180,8 +179,8 @@ def make_handler(state: MockState, size: tuple[int, int], fps: float):
                 body = (
                     "<h2>CatTrace 假摄像头</h2>"
                     "<p>端点：/stream、/snapshot.jpg、/frame.jpg、/stats</p>"
-                    "<p>当前判定：<b>%s</b></p>" % state.verdict
-                ).encode("utf-8")
+                    f"<p>当前判定：<b>{state.verdict}</b></p>"
+                ).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -208,7 +207,7 @@ def make_handler(state: MockState, size: tuple[int, int], fps: float):
                 return
             if path == "/stream":
                 self.send_response(200)
-                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=%s" % BOUNDARY)
+                self.send_header("Content-Type", f"multipart/x-mixed-replace; boundary={BOUNDARY}")
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 phase = 0.0
@@ -247,8 +246,8 @@ def main() -> int:
     state = MockState(args.verdict)
     handler = make_handler(state, (args.width, args.height), args.fps)
     server = ThreadingHTTPServer((args.host, args.port), handler)
-    print("假摄像头已启动：http://%s:%d/  (verdict=%s, %dx%d@%d)"
-          % (args.host, args.port, args.verdict, args.width, args.height, args.fps), flush=True)
+    print(f"假摄像头已启动：http://{args.host}:{args.port}/  "
+          f"(verdict={args.verdict}, {args.width}x{args.height}@{args.fps})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

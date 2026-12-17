@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """把 Flask 站点（templates/ + static/）导出为可双击打开的离线站点。
 
 背景：仓库根目录的 index.html / demo.html 是 9 月的旧版原型页，而
@@ -37,7 +36,6 @@ os.environ['PROJECTCAT_LIVE_URL'] = ''
 os.environ['CATTRACE_LIVE_URL'] = ''
 
 import app as app_module  # noqa: E402
-
 
 PAGES = [
     ('/', 'index.html'),
@@ -89,7 +87,7 @@ def rewrite_html(html):
     # 站内路由 -> 静态文件（含 JS 里拼接的 '/cats?id=' 这类字符串和 '/#锚点'）
     html = re.sub(
         r'(["\'])/(cats|live|adopt|diary|dashboard)(?=["\'?#])',
-        lambda m: '%s%s' % (m.group(1), PAGE_LINK_MAP['/' + m.group(2)]),
+        lambda m: '{}{}'.format(m.group(1), PAGE_LINK_MAP['/' + m.group(2)]),
         html,
     )
     html = html.replace('"/#"', '"index.html#"').replace("'/#", "'index.html#")
@@ -112,9 +110,9 @@ def collect_api(client):
             if resp.status_code == 200 and resp.is_json:
                 fixtures[path] = resp.get_json()
             else:
-                print('  ! %s -> HTTP %s（跳过）' % (path, resp.status_code))
+                print(f'  ! {path} -> HTTP {resp.status_code}（跳过）')
         except Exception as exc:  # 单个接口失败不影响整体导出
-            print('  ! %s -> %s（跳过）' % (path, exc))
+            print(f'  ! {path} -> {exc}（跳过）')
     return fixtures
 
 
@@ -245,18 +243,18 @@ def main():
     mock_path = os.path.join(BASE_DIR, 'static', 'js', 'offline-mock.js')
     with open(mock_path, 'w', encoding='utf-8', newline='\n') as fh:
         fh.write(mock_js)
-    print('写入 %s（%d 个接口）' % (os.path.relpath(mock_path, BASE_DIR), len(fixtures)))
+    print(f'写入 {os.path.relpath(mock_path, BASE_DIR)}（{len(fixtures)} 个接口）')
 
     for route, filename in PAGES:
         resp = client.get(route)
         if resp.status_code != 200:
-            print('  ! %s -> HTTP %s' % (route, resp.status_code))
+            print(f'  ! {route} -> HTTP {resp.status_code}')
             continue
         html = rewrite_html(resp.data.decode('utf-8'))
         target = os.path.join(BASE_DIR, filename)
         with open(target, 'w', encoding='utf-8', newline='\n') as fh:
             fh.write(html)
-        print('导出 %s（%d KB）' % (filename, len(html.encode('utf-8')) // 1024))
+        print(f'导出 {filename}（{len(html.encode("utf-8")) // 1024} KB）')
 
     print('完成。直接双击 index.html 即可离线浏览。')
 

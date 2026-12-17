@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://catvision.local/schemas/v1/cat_detection.schema.json",
+  "title": "CatDetection",
+  "description": "猫体检测模块（YOLOv8n）产出的单只猫的整只猫框。与 CatFace 的区别：这里只有猫体 bbox，没有关键点，也不是猫脸框。COCO 的 cat 类别固定为 15。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "packet_id", "det_id", "bbox", "det_score", "class_id", "model_version", "image_size"],
+  "properties": {
+    "schema": { "const": "catvision.cat_detection/1.0" },
+    "packet_id": { "type": "string", "minLength": 1 },
+    "det_id": { "type": "string", "minLength": 1 },
+    "bbox": {
+      "type": "array", "minItems": 4, "maxItems": 4,
+      "items": { "type": "number" },
+      "description": "[x, y, w, h] 像素，左上角 + 宽高，已换算回原图坐标"
+    },
+    "det_score": { "type": "number", "minimum": 0, "maximum": 1 },
+    "class_id": { "const": 15, "description": "COCO 类别 ID，15 = cat" },
+    "model_version": {
+      "type": "string", "minLength": 1,
+      "description": "形如 yolov8n-320-v0，与 models/MANIFEST.json 对齐"
+    },
+    "image_size": {
+      "type": "array", "minItems": 2, "maxItems": 2,
+      "items": { "type": "integer", "minimum": 1 },
+      "description": "[width, height] 检测时输入的原图尺寸，用于把 bbox 还原到像素坐标"
+    }
+  }
+}

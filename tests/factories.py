@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 from catvision_contracts import (
     ActionEvent,
+    CatDetection,
     CatFace,
     DetectionEvent,
     EarNotch,
@@ -39,6 +40,19 @@ def sample_frame_packet(**over) -> FramePacket:
     )
     kwargs.update(over)
     return FramePacket.build(**kwargs)
+
+
+def sample_cat_detection(**over) -> CatDetection:
+    kwargs = dict(
+        packet_id="pkt-0001",
+        det_id="det-0001",
+        bbox=[120.0, 80.0, 200.0, 160.0],
+        det_score=0.91,
+        model_version="yolov8n-320-v0",
+        image_size=[640, 480],
+    )
+    kwargs.update(over)
+    return CatDetection(**kwargs)
 
 
 def sample_landmarks(**over) -> Landmarks:

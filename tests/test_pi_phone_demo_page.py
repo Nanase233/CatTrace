@@ -117,3 +117,12 @@ def test_annotate_returns_frame_with_verdict():
     )
     assert img.size == (640, 480)
     assert img.mode == "RGB"
+
+
+def test_page_polls_stats_and_guards_single_frame_request():
+    """页面不能每 250ms 无条件拉整帧：改成 frames 变化才拉，且在途只留一个请求。"""
+    module = _load_module()
+    assert "setInterval(pull" not in module.PAGE
+    assert "if (pulling) return;" in module.PAGE
+    assert "d.frames !== lastFrames" in module.PAGE
+    assert "AbortController" in module.PAGE

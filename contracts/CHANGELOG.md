@@ -6,11 +6,13 @@
 
 ---
 
-## v1.1 — 约束收紧（2026-12-17）
+## v1.1 — 约束收紧 + 新增 CatDetection（2026-12-17）
 
-本次为**向后兼容的校验收紧**：wire format 未变（Python `tuple` 序列化后仍是
+本次为**向后兼容的变更**：wire format 未变（Python `tuple` 序列化后仍是
 JSON array，schema 的 `minItems`/`maxItems` 未改），所有符合语义的既有数据
-照常通过。无需升 v2 目录。
+照常通过；同时新增一个契约。无需升 v2 目录。
+
+### 约束收紧（PR-04）
 
 - `CatFace.bbox` / `Landmarks` 关键点：`list` → `tuple`，bbox 约束为
   `[x>=0, y>=0, w>0, h>0]`，关键点固定二维。原因：防止访问 `bbox[2..3]`
@@ -24,6 +26,15 @@ JSON array，schema 的 `minItems`/`maxItems` 未改），所有符合语义的�
   校验一一对应，防止剪耳结论跨猫错配。影响：`pipeline/runner.py`。
 - 同步更新：`models.py`、`contracts/v1/*.schema.json`、
   `tests/contract/`、`tests/test_contracts.py`。
+
+### 新增 CatDetection（cater 模型接入）
+
+- 新增 `cat_detection.schema.json`（`catvision.cat_detection/1.0`）：猫体检测模块
+  （YOLOv8n，COCO `class_id=15`）产出的单只猫整只猫框
+- 与 `CatFace` 的分工：`CatDetection` 只回答"猫在哪"，不含关键点、也不是猫脸框；
+  下游按它裁出单只猫再判剪耳，避免整帧判断混入背景
+- 非破坏性：只新增契约，v1.0 的 5 个契约字段未改动
+- 影响：新增 `modules/detect`、`scripts/pi_phone_demo.py`（默认关闭，`--detector yolo` 开启）
 
 ## v1.0 — 冻结
 

@@ -93,6 +93,17 @@ class EarNotchModel:
         self.std = np.asarray(meta.get("std", [0.229, 0.224, 0.225]), dtype=np.float32)
         self.threshold = float(threshold if threshold is not None else meta.get("threshold", 0.58))
         self.band = float(band if band is not None else meta.get("band", DEFAULT_BAND))
+        # 兼容不同来源的 ONNX 分类头（都在同名 .json 里登记，缺省值保持老模型行为）：
+        # - positive_index：哪一列是 P(剪耳)。老模型 [intact, notched] → 1；
+        #   ultralytics 导出的 [cut, normal] → 0。
+        # - output_activation："softmax"（输出 logits，默认）或 "none"（导出时已带 softmax/probs）。
+        # - resize_scale：短边放大倍数。老模型 1.14；ultralytics classify 默认 1.0
+        #   （短边缩到 input_size 后中心裁方形，不再额外放大一圈）。
+        self.positive_index = int(meta.get("positive_index", 1))
+        self.output_activation = str(meta.get("output_activation", "softmax")).strip().lower()
+        self.resize_scale = float(meta.get("resize_scale", 1.14))
+        if self.resize_scale <= 0:
+            raise ValueError(f"resize_scale 必须 > 0，实际 {self.resize_scale}")
         self.tta = bool(tta)
         self.side_mode = side_mode
         # 耳部 ROI 最小边（像素）。低于这个尺寸时左右耳的概率差是噪声，
@@ -110,6 +121,13 @@ class EarNotchModel:
             str(path), sess_options=so, providers=["CPUExecutionProvider"]
         )
         self.input_name = self.session.get_inputs()[0].name
+        out_shape = self.session.get_outputs()[0].shape
+        n_cls = out_shape[-1] if out_shape and isinstance(out_shape[-1], int) else None
+        if not (0 <= self.positive_index < (n_cls or 2)):
+            raise ValueError(
+                f"positive_index={self.positive_index} 超出模型输出类别数 {n_cls}；"
+                "请检查同名 .onnx.json"
+            )
         self.output_name = self.session.get_outputs()[0].name
         self.model_version = f"{path.stem}-onnx"
         if self.side_mode == "occlusion":
@@ -390,18 +408,18 @@ class EarNotchModel:
 
     def _predict(self, image: Image.Image) -> float:
         x = self._preprocess(image)
-        logits = self.session.run([self.output_name], {self.input_name: x})[0]
-        prob = self._softmax(logits)[0, 1]
+        raw = self.session.run([self.output_name], {self.input_name: x})[0]
+        prob = float(self._probs(raw)[0, self.positive_index])
         if self.tta:
-            logits2 = self.session.run([self.output_name], {self.input_name: x[:, :, :, ::-1]})[0]
-            prob = (prob + self._softmax(logits2)[0, 1]) / 2.0
-        return float(prob)
+            raw2 = self.session.run([self.output_name], {self.input_name: x[:, :, :, ::-1]})[0]
+            prob = (prob + float(self._probs(raw2)[0, self.positive_index])) / 2.0
+        return prob
 
     def _preprocess(self, image: Image.Image) -> np.ndarray:
         size = self.input_size
         im = image.convert("RGB")
         w, h = im.size
-        scale = (size * 1.14) / max(min(w, h), 1)
+        scale = (size * self.resize_scale) / max(min(w, h), 1)
         im = im.resize((max(size, int(round(w * scale))), max(size, int(round(h * scale)))),
                        Image.Resampling.BILINEAR)
         left = max(0, (im.width - size) // 2)
@@ -410,6 +428,25 @@ class EarNotchModel:
         arr = np.asarray(im, dtype=np.float32) / 255.0
         arr = (arr - self.mean) / self.std
         return np.transpose(arr, (2, 0, 1))[None, ...]
+
+    def _probs(self, raw: np.ndarray) -> np.ndarray:
+        """把模型原始输出统一成 (N, C) 概率。
+
+        ``output_activation == "none"`` 时认为模型导出已带 softmax（ultralytics
+        classify 的 ONNX 输出就是概率，行和为 1）；若不是概率形态则仍按 logits 处理，
+        避免元数据写错时悄悄给出错误置信度。
+        """
+        arr = np.asarray(raw, dtype=np.float64)
+        if arr.ndim == 1:
+            arr = arr[None, :]
+        if self.output_activation in ("none", "prob", "probs", "probability", "softmaxed"):
+            if (
+                np.all(arr >= -1e-6)
+                and np.all(arr <= 1.0 + 1e-4)
+                and float(np.abs(arr.sum(axis=1) - 1.0).max()) < 0.05
+            ):
+                return arr / arr.sum(axis=1, keepdims=True)
+        return self._softmax(arr)
 
     @staticmethod
     def _softmax(logits: np.ndarray) -> np.ndarray:

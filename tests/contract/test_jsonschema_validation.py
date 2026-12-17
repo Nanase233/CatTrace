@@ -15,6 +15,7 @@ from catvision_contracts import validate_dict  # noqa: E402
 
 from tests.factories import (  # noqa: E402
     sample_action_event,
+    sample_cat_detection,
     sample_cat_face,
     sample_detection_event,
     sample_ear_notch,
@@ -23,6 +24,7 @@ from tests.factories import (  # noqa: E402
 
 SAMPLES = {
     "frame_packet": sample_frame_packet,
+    "cat_detection": sample_cat_detection,
     "cat_face": sample_cat_face,
     "ear_notch": sample_ear_notch,
     "detection_event": sample_detection_event,

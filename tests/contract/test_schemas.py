@@ -14,6 +14,7 @@ from __future__ import annotations
 import pytest
 from catvision_contracts import (
     ActionEvent,
+    CatDetection,
     CatFace,
     DetectionEvent,
     EarNotch,
@@ -25,6 +26,7 @@ from catvision_contracts import (
 
 from tests.factories import (
     sample_action_event,
+    sample_cat_detection,
     sample_cat_face,
     sample_detection_event,
     sample_ear_notch,
@@ -33,6 +35,7 @@ from tests.factories import (
 
 MODELS = {
     "frame_packet": (FramePacket, ["source"]),
+    "cat_detection": (CatDetection, []),
     "cat_face": (CatFace, ["landmarks", "head_pose", "identity", "quality"]),
     "ear_notch": (EarNotch, ["left", "right", "neutered"]),
     "detection_event": (DetectionEvent, ["cat", "neutered", "votes", "evidence"]),
@@ -41,6 +44,7 @@ MODELS = {
 
 SAMPLES = {
     "frame_packet": sample_frame_packet,
+    "cat_detection": sample_cat_detection,
     "cat_face": sample_cat_face,
     "ear_notch": sample_ear_notch,
     "detection_event": sample_detection_event,
