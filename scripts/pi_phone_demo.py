@@ -68,6 +68,8 @@ STATE = {
     "verdict": "starting",
     "p_notch": None,
     "notched": None,
+    "color": None,
+    "p_color": None,
     "ear_enabled": False,
     "history": deque(maxlen=30),
     "jpeg": b"",
@@ -192,6 +194,8 @@ def annotate(
     p_notch: float | None = None,
     notch_threshold: float = 0.5,
     notch_band: float = 0.0,
+    color: str | None = None,
+    p_color: float | None = None,
     boxes: list | None = None,
 ) -> Image.Image:
     """顶部大字判定 + 右侧概率条；剪耳可用时显示绝育结论和 p_notch。
@@ -226,6 +230,8 @@ def annotate(
     draw.rectangle([0, 0, w, int(h * 0.16)], fill=(0, 0, 0, 170))
     draw.text((12, int(h * 0.02)), text, font=font, fill=color + (255,))
     second = []
+    if color:
+        second.append(f"color={color}" + (f" {p_color:.2f}" if p_color is not None else ""))
     if p_notch is not None:
         second.append(f"p_notch={p_notch:.3f}")
     second.append(f"p_cat={p_cat:.3f}")
@@ -424,7 +430,7 @@ def capture_frames(args, frame_fn) -> None:
             time.sleep(wait)  # 按 --stream-fps 限速，同时保证 libcamera 有人 dequeue
 
 
-def infer_loop(args, clf, notch, detector=None) -> None:
+def infer_loop(args, clf, notch, detector=None, color_clf=None) -> None:
     fps_smooth = 0.0
     last = time.perf_counter()
     last_seq = 0
@@ -470,6 +476,13 @@ def infer_loop(args, clf, notch, detector=None) -> None:
                     verdict = classify_notch(p_notch, notch.threshold, notch.band)
                 except Exception as exc:  # 单帧失败不该拖垮整条流
                     log(f"剪耳推理失败，跳过本帧：{exc}")
+            color = None
+            p_color = None
+            if label == "cat" and color_clf is not None and roi is not None:
+                try:
+                    color, p_color, _ = color_clf.predict(roi)
+                except Exception as exc:
+                    log(f"花色推理失败，跳过本帧：{exc}")
             luma = float(rgb.mean())
 
             now = time.perf_counter()
@@ -487,6 +500,8 @@ def infer_loop(args, clf, notch, detector=None) -> None:
                 p_notch=p_notch,
                 notch_threshold=notch.threshold if notch else 0.5,
                 notch_band=notch.band if notch else 0.0,
+                color=color,
+                p_color=p_color,
                 boxes=boxes,
             )
             jpg = encode(img)
@@ -501,6 +516,8 @@ def infer_loop(args, clf, notch, detector=None) -> None:
                 STATE["raw"] = rgb
                 STATE["p_notch"] = p_notch
                 STATE["notched"] = None if verdict in (None, "uncertain") else verdict == "notched"
+                STATE["color"] = color
+                STATE["p_color"] = round(p_color, 4) if p_color is not None else None
                 STATE["verdict"] = verdict or ("nocat" if label != "cat" else "cat")
                 STATE["history"].appendleft(
                     {
@@ -593,6 +610,7 @@ PAGE = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
   <h1>猫识别 · 剪耳（绝育）判定</h1>
   <span class="pill">判定：<span id="lab">--</span></span>
   <span class="pill" id="neuPill" style="display:none">绝育：<span id="neu">--</span></span>
+  <span class="pill" id="colorPill" style="display:none">花色：<span id="color">--</span></span>
   <span class="pill">p_cat：<span id="p">--</span></span>
   <span class="pill"><span id="fps">--</span> FPS</span>
   <span class="pill">帧数 <span id="n">0</span></span>
@@ -665,6 +683,17 @@ async function tick(){
         : (d.verdict === 'intact' ? 'intact' : '');
     }
 
+    const colorPill = document.getElementById('colorPill');
+    if (colorPill) {
+      if (d.color) {
+        colorPill.style.display = '';
+        document.getElementById('color').textContent =
+          d.color + (d.p_color != null ? ' ' + d.p_color.toFixed(2) : '');
+      } else {
+        colorPill.style.display = 'none';
+      }
+    }
+
     const w = document.getElementById('warn');
     if (d.luma < 25) {
       w.textContent = '⚠️ 画面几乎全黑（亮度 ' + d.luma.toFixed(0) + '/255）：镜头可能被挡住了，或者手机贴太近把镜头盖住了。';
@@ -716,6 +745,8 @@ class Handler(BaseHTTPRequestHandler):
                     "verdict": STATE["verdict"],
                     "p_notch": STATE["p_notch"],
                     "notched": STATE["notched"],
+                    "color": STATE["color"],
+                    "p_color": STATE["p_color"],
                     "ear_enabled": STATE["ear_enabled"],
                     "history": list(STATE["history"]),
                 }
@@ -814,6 +845,8 @@ def main() -> int:
                     help="剪耳 ONNX 路径；留空按平台自动选（Pi 用 resnet18）")
     ap.add_argument("--notch-threshold", type=float, default=None, help="覆盖权重里的剪耳阈值")
     ap.add_argument("--notch-band", type=float, default=None, help="覆盖不确定带宽度")
+    ap.add_argument("--color-model", default="",
+                    help="花色 7 分类 ONNX 路径；留空=不做花色分类")
     ap.add_argument("--no-tta", action="store_true",
                     help="关掉剪耳模型的水平翻转 TTA（快一倍，但阈值是按 TTA 校准的）")
     ap.add_argument("--detector", default="off", choices=("off", "yolo"),
@@ -855,6 +888,16 @@ def main() -> int:
                 f"thr={notch.threshold:.2f}±{notch.band:.2f} tta={notch.tta}"
             )
 
+    color_clf = None
+    if args.color_model:
+        try:
+            from modules.catface.color_classifier import ColorClassifier
+
+            color_clf = ColorClassifier(args.color_model, intra_op_threads=args.threads)
+            log(f"花色模型 {color_clf.model_path}")
+        except Exception as exc:
+            log(f"花色模型不可用，跳过花色：{exc}")
+
     with STATE_LOCK:
         STATE["ear_enabled"] = notch is not None
 
@@ -874,7 +917,7 @@ def main() -> int:
 
     frame_fn, close_fn = open_camera(args)
     threading.Thread(target=capture_frames, args=(args, frame_fn), daemon=True).start()
-    threading.Thread(target=infer_loop, args=(args, clf, notch, detector), daemon=True).start()
+    threading.Thread(target=infer_loop, args=(args, clf, notch, detector, color_clf), daemon=True).start()
 
     if args.stall_timeout > 0:
         threading.Thread(
