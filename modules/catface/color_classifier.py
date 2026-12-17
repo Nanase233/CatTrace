@@ -147,7 +147,7 @@ def _cli() -> int:
     label, conf, probs = clf.predict(img)
     print(f"图片: {args.image}")
     print(f"结果: {label} (p={conf:.4f})")
-    print("  " + "  ".join(f"{c}={p:.3f}" for c, p in zip(CLASSES, probs)))
+    print("  " + "  ".join(f"{c}={p:.3f}" for c, p in zip(CLASSES, probs, strict=True)))
 
     clf.predict_proba(img)  # 预热
     t0 = time.perf_counter()
