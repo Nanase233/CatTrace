@@ -9,8 +9,8 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
-from typing import Any, Literal
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -20,10 +20,25 @@ EAR_NOTCH = "catvision.ear_notch/1.0"
 DETECTION_EVENT = "catvision.detection_event/1.0"
 ACTION_EVENT = "catvision.action_event/1.0"
 
+# --------------------------------------------------------------------------- #
+# 共享数值约束（Python 绑定与 JSON Schema 必须同步）
+# --------------------------------------------------------------------------- #
+# bbox = [x, y, w, h]：左上角坐标非负，宽高必须为正。
+Coordinate = Annotated[float, Field(ge=0.0)]
+PositiveSize = Annotated[float, Field(gt=0.0)]
+BBox = tuple[Coordinate, Coordinate, PositiveSize, PositiveSize]
+# 关键点固定为二维坐标。
+Point2D = tuple[float, float]
+# 概率型置信度统一 0..1。
+Confidence = Annotated[float, Field(ge=0.0, le=1.0)]
+# 身份相似度是余弦相似度，合法域为 -1..1（非概率，不可套用 0..1）。
+# 权威定义在 contracts/v1/cat_face.schema.json，改动前先确认语义。
+Similarity = Annotated[float, Field(ge=-1.0, le=1.0)]
+
 
 def utcnow() -> datetime:
     """带时区的当前时间（契约里所有时间都必须是 aware datetime）。"""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def new_id(prefix: str) -> str:
@@ -117,13 +132,13 @@ class Landmarks(ContractBase):
     耳尖不可见时必须显式给 null，不要瞎填坐标。
     """
 
-    left_eye: list[float]
-    right_eye: list[float]
-    nose: list[float]
-    left_ear_base: list[float]
-    right_ear_base: list[float]
-    left_ear_tip: list[float] | None = None
-    right_ear_tip: list[float] | None = None
+    left_eye: Point2D
+    right_eye: Point2D
+    nose: Point2D
+    left_ear_base: Point2D
+    right_ear_base: Point2D
+    left_ear_tip: Point2D | None = None
+    right_ear_tip: Point2D | None = None
 
 
 class HeadPose(ContractBase):
@@ -135,7 +150,7 @@ class HeadPose(ContractBase):
 class Identity(ContractBase):
     cat_id: str | None
     name: str | None
-    similarity: float | None
+    similarity: Similarity | None
     decision: Literal["matched", "unknown", "ambiguous"]
     gallery_version: str
 
@@ -150,8 +165,8 @@ class CatFace(ContractBase):
     schema_: Literal["catvision.cat_face/1.0"] = Field(default=CAT_FACE, alias="schema")
     packet_id: str
     track_id: str
-    bbox: list[float]           # [x, y, w, h]
-    det_score: float = Field(ge=0, le=1)
+    bbox: BBox                  # [x, y, w, h]：x/y>=0，w/h>0
+    det_score: Confidence
     landmarks: Landmarks
     head_pose: HeadPose
     identity: Identity
@@ -182,7 +197,7 @@ class CatFace(ContractBase):
 class EarSide(ContractBase):
     visible: bool
     notched: bool | None
-    score: float | None
+    score: Confidence | None
     bbox: list[float] | None
 
     @model_validator(mode="after")
@@ -195,7 +210,7 @@ class EarSide(ContractBase):
 class NeuteredVerdict(ContractBase):
     value: bool | None
     source: Literal["ear_notch"] = "ear_notch"
-    confidence: float | None = None
+    confidence: Confidence | None = None
     rule: Literal["any_ear_notched", "both_ears_notched", "left_only", "right_only"] = "any_ear_notched"
 
 
@@ -256,13 +271,13 @@ class EarNotch(ContractBase):
 class EventCat(ContractBase):
     cat_id: str | None
     name: str | None
-    similarity: float | None
+    similarity: Similarity | None
     decision: Literal["matched", "unknown", "ambiguous"]
 
 
 class EventNeutered(ContractBase):
     value: bool | None
-    confidence: float | None
+    confidence: Confidence | None
 
 
 class Votes(ContractBase):

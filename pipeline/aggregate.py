@@ -8,8 +8,9 @@
 
 from __future__ import annotations
 
+import logging
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from catvision_contracts import (
     CatFace,
@@ -25,21 +26,23 @@ from catvision_contracts import (
 
 # 跟踪连续多少秒没出现，就认为这只猫走了，可以出事件了
 DEFAULT_TRACK_TIMEOUT = 3.0
-# 同一 track 至少看到几帧才允许出事件（防抖）
-DEFAULT_MIN_FRAMES = 1
-# 同一 camera 的时间分桶宽度（秒）：用于统计 concurrent_tracks
-CONCURRENCY_WINDOW = 1.0
+# 同一 track 至少看到几帧才允许出事件（防抖）。
+# 单帧证据不稳定，直接用单帧出事件会误触发投粮/TNR；至少 3 帧。
+DEFAULT_MIN_FRAMES = 3
 # 个体识别要「认定是某只猫」，得票率必须高于这个值，否则算 ambiguous。
 # 3:3 平票 → 0.5 → ambiguous；8:1 → 0.89 → matched
 MAJORITY_THRESHOLD = 0.6
+
+log = logging.getLogger("catvision.aggregate")
 
 
 class _TrackState:
     __slots__ = (
         "track_id", "camera_id", "identity_votes", "ear_votes", "frames_seen",
         "first_seen", "last_seen", "best_frame_path", "best_score",
-        "similarity_sum", "similarity_n", "neutered_true", "neutered_false",
+        "identity_similarity", "neutered_true", "neutered_false",
         "neutered_conf_sum", "neutered_conf_n", "gallery_version", "name",
+        "concurrent_tracks", "ear_model_versions",
     )
 
     def __init__(self, track_id: str, camera_id: str, now: datetime) -> None:
@@ -47,13 +50,18 @@ class _TrackState:
         self.camera_id = camera_id
         self.identity_votes: Counter = Counter()
         self.ear_votes: Counter = Counter()
+        # 每个 cat_id 独立累计 (similarity_sum, count)，避免 unknown/其他身份
+        # 的相似度污染最终胜出猫的相似度。
+        self.identity_similarity: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])
         self.frames_seen = 0
         self.first_seen = now
         self.last_seen = now
         self.best_frame_path: str | None = None
         self.best_score = -1.0
-        self.similarity_sum = 0.0
-        self.similarity_n = 0
+        # 本 track 生命周期内观察到的最大同帧猫数（有界，取代无界时间列表）。
+        self.concurrent_tracks = 1
+        # 参与投票的剪耳模型版本计数，用于检测混版投票。
+        self.ear_model_versions: Counter = Counter()
         self.neutered_true = 0
         self.neutered_false = 0
         self.neutered_conf_sum = 0.0
@@ -74,7 +82,6 @@ class TrackAggregator:
         self.track_timeout = track_timeout
         self.min_frames = min_frames
         self._tracks: dict[tuple[str, str], _TrackState] = {}
-        self._concurrency: dict[str, list[tuple[float, str]]] = defaultdict(list)
 
     # -- 输入 -------------------------------------------------------------
     def update(
@@ -86,7 +93,9 @@ class TrackAggregator:
         observed_at: datetime | None = None,
     ) -> None:
         now = observed_at or packet.captured_at
-        self._note_concurrency(packet, faces, now)
+        # 本帧出现过的不重复 track 数（有界：只算当前帧，不留历史列表）。
+        frame_track_ids = {face.track_id for face in faces}
+        concurrent_count = max(1, len(frame_track_ids))
 
         ear_by_track = {e.track_id: e for e in ears}
         for face in faces:
@@ -96,16 +105,20 @@ class TrackAggregator:
             st.frames_seen += 1
             st.last_seen = now
             st.gallery_version = face.identity.gallery_version
+            st.concurrent_tracks = max(st.concurrent_tracks, concurrent_count)
 
-            if face.identity.decision == "matched" and face.identity.cat_id:
-                st.identity_votes[face.identity.cat_id] += 1
+            cat_id = face.identity.cat_id
+            if face.identity.decision == "matched" and cat_id:
+                st.identity_votes[cat_id] += 1
                 if face.identity.name:
                     st.name = face.identity.name
+                # 相似度只归属到胜出身份本身，unknown/其他身份不参与。
+                if face.identity.similarity is not None:
+                    values = st.identity_similarity[cat_id]
+                    values[0] += face.identity.similarity
+                    values[1] += 1
             else:
                 st.identity_votes["__unknown__"] += 1
-            if face.identity.similarity is not None:
-                st.similarity_sum += face.identity.similarity
-                st.similarity_n += 1
 
             # 最佳帧：检测分 + 清晰度综合
             score = face.det_score * (face.quality.blur / 200.0 if face.quality.blur else 1.0)
@@ -114,6 +127,9 @@ class TrackAggregator:
                 st.best_frame_path = packet.image_path
 
             ear = ear_by_track.get(face.track_id)
+            if ear is not None:
+                # 记录本帧剪耳结果来自哪个模型版本，用于检测混版投票。
+                st.ear_model_versions[ear.model_version] += 1
             if ear is not None and ear.neutered.value is not None:
                 st.ear_votes["neutered" if ear.neutered.value else "intact"] += 1
                 if ear.neutered.value:
@@ -132,22 +148,6 @@ class TrackAggregator:
             self._tracks[key] = _TrackState(track_id, camera_id, now)
         return self._tracks[key]
 
-    def _note_concurrency(self, packet: FramePacket, faces: list[CatFace], now: datetime) -> None:
-        ts = now.timestamp()
-        bucket = self._concurrency[packet.camera_id]
-        for f in faces:
-            bucket.append((ts, f.track_id))
-
-    def concurrent_tracks(self, camera_id: str, at: datetime | float) -> int:
-        """统计 at 时刻前后 CONCURRENCY_WINDOW 秒内出现过的不重复 track 数。"""
-        ts = at.timestamp() if isinstance(at, datetime) else at
-        seen = {
-            tid
-            for (t, tid) in self._concurrency.get(camera_id, [])
-            if abs(t - ts) <= CONCURRENCY_WINDOW
-        }
-        return max(len(seen), 1)
-
     # -- 输出 -------------------------------------------------------------
     def flush_track(self, camera_id: str, track_id: str) -> DetectionEvent | None:
         st = self._tracks.pop((camera_id, track_id), None)
@@ -156,7 +156,7 @@ class TrackAggregator:
         return self._build_event(st)
 
     def flush_stale(self, now: datetime | None = None) -> list[DetectionEvent]:
-        now = now or datetime.now(timezone.utc)
+        now = now or datetime.now(UTC)
         stale = [
             key
             for key, st in self._tracks.items()
@@ -193,7 +193,22 @@ class TrackAggregator:
         else:
             cat_id, decision = None, "unknown"
 
-        sim = round(st.similarity_sum / st.similarity_n, 3) if st.similarity_n else None
+        # 相似度只取胜出身份自己的样本；ambiguous/unknown 不输出相似度，
+        # 避免被其他身份或 unknown 帧的相似度污染（会直接影响是否投粮）。
+        if decision == "matched" and cat_id:
+            total, count = st.identity_similarity[cat_id]
+            sim = round(total / count, 3) if count else None
+        else:
+            sim = None
+
+        # 同一 track 混用了多个剪耳模型版本时，投票结果不可靠。
+        # DetectionEvent 契约禁止新增字段，故此处以日志告警 + 证据体现，
+        # 版本信息不静默丢失；契约携带版本属于 PR-04 的范围。
+        if len(st.ear_model_versions) > 1:
+            log.warning(
+                "track %s 混用了多个剪耳模型版本 %s，投票结果需人工复核",
+                st.track_id, dict(st.ear_model_versions),
+            )
 
         if st.neutered_true and st.neutered_false:
             # 左右判矛盾的帧都有：取多数；完全平手就不下结论
@@ -216,7 +231,7 @@ class TrackAggregator:
 
         return DetectionEvent(
             event_id=new_id("det"),
-            emitted_at=datetime.now(timezone.utc),
+            emitted_at=datetime.now(UTC),
             camera_id=st.camera_id,
             track_id=st.track_id,
             cat=EventCat(cat_id=cat_id, name=st.name, similarity=sim, decision=decision),
@@ -224,7 +239,7 @@ class TrackAggregator:
             votes=Votes(identity=identity_votes, ear=ear_votes),
             evidence=Evidence(
                 frames_seen=st.frames_seen,
-                concurrent_tracks=self.concurrent_tracks(st.camera_id, st.last_seen),
+                concurrent_tracks=st.concurrent_tracks,
                 first_seen=st.first_seen,
                 last_seen=st.last_seen,
                 best_frame_path=st.best_frame_path,

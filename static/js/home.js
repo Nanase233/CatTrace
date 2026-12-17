@@ -21,15 +21,16 @@
     };
 
     /**
-     * 投喂档位配置（模拟数据）
-     * 每个档位定义价格、标签名称和投喂份数
+     * 投喂档位配置（演示交互，非真实支付）
+     * 说明：支付与真实设备尚未联调，套餐仅用于演示交互，不代表真实扣费或投喂份量。
+     * 后端每次投喂固定记一条记录（+1），份量与积分由服务端决定，客户端不参与记账。
      * @constant {Array<Object>}
      */
     var FEED_PACKS = [
-        { price: 1, label: '爱心单次', amount: 1 },
-        { price: 5, label: '轻量守护', amount: 5 },
-        { price: 18, label: '周末加餐', amount: 18 },
-        { price: 68, label: '整月陪伴', amount: 68 }
+        { price: 1, label: '爱心单次' },
+        { price: 5, label: '轻量守护' },
+        { price: 18, label: '周末加餐' },
+        { price: 68, label: '整月陪伴' }
     ];
 
     /**
@@ -182,6 +183,25 @@
     function authHeaders() {
         var token = localStorage.getItem(STORAGE.token);
         return token ? { Authorization: 'Bearer ' + token } : {};
+    }
+
+    /**
+     * 获取（或创建）游客标识，键名与 main.js 保持一致。
+     * 仅用于体验限额标识，不作为强身份凭证；服务端有独立限额。
+     * @returns {string} 游客 ID
+     */
+    function getGuestId() {
+        var key = 'guest_id';
+        var id = localStorage.getItem(key);
+        if (!id) {
+            if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+                id = 'guest_' + window.crypto.randomUUID();
+            } else {
+                id = 'guest_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+            }
+            localStorage.setItem(key, id);
+        }
+        return id;
     }
 
     /**
@@ -413,18 +433,21 @@
         var neuterPct = cats.length ? Math.round(neutered / cats.length * 100) : 0;
 
         var cards = [
-            { icon: '🐱', iconClass: 'pink', value: totalCats, label: '已建档猫咪', trend: '实时同步' },
-            { icon: '🍽', iconClass: 'pink', value: totalFeeds, label: '累计投喂', trend: '实时同步' },
-            { icon: '✅', iconClass: 'sage', value: neutered, label: '已绝育', trend: '占比 ' + neuterPct + '%' },
-            { icon: '💗', iconClass: 'gold', value: adoptable, label: '可领养', trend: '等待新家' }
+            { value: totalCats, label: '已建档猫咪' },
+            { value: totalFeeds, label: '累计投喂' },
+            { value: neutered, label: '已绝育', note: '占比 ' + neuterPct + '%' },
+            { value: adoptable, label: '可领养' }
         ];
 
-        $('statsRow').innerHTML = cards.map(function (item) {
+        var box = $('statsRow');
+        if (!box) return;
+        box.innerHTML = cards.map(function (item) {
             return '' +
-                '<article class="panel stat-card">' +
-                    '<div class="stat-icon ' + item.iconClass + '">' + item.icon + '</div>' +
-                    '<div><h4>' + fmt(item.value) + '</h4><p>' + item.label + '</p></div>' +
-                    '<div class="stat-trend"><div class="curve"></div><div style="margin-top:6px;">' + item.trend + '</div></div>' +
+                '<article class="home-stat">' +
+                    '<strong>' + fmt(item.value) + '</strong>' +
+                    '<span class="stat-label">' + item.label +
+                        (item.note ? '<span class="stat-note">' + item.note + '</span>' : '') +
+                    '</span>' +
                 '</article>';
         }).join('');
     }
@@ -493,7 +516,7 @@
         if ((el = $('liveHumidity'))) el.textContent = (54 + (cat.id % 6) * 2) + '%';
         if ((el = $('liveHealth'))) el.textContent = healthLabel(cat.health);
         if ((el = $('liveCatEmoji'))) el.textContent = cat.emoji;
-        if ((el = $('aiStatus'))) el.textContent = cat.name + ' · AI 已识别';
+        if ((el = $('aiStatus'))) el.textContent = cat.name + ' · AI 模拟识别';
         if ((el = $('mapSpotName'))) el.textContent = cat.location;
         if ((el = $('mapSpotDesc'))) el.innerHTML = '猫咪数 ' + cat.visits + ' 只<br>累计投喂 ' + fmt(cat.feedCount) + ' 次';
     }
@@ -561,11 +584,37 @@
     function renderDiary() {
         var cat = currentCat();
         if (!cat) return;
-        $('diaryCatName').textContent = cat.emoji + ' ' + cat.name;
-        $('diaryTime').textContent = (8 + (cat.id % 3)) + ':' + (10 + (cat.id * 7) % 40) + ' 进入猫屋';
-
         var entries = diaryEntriesFor(cat);
-        $('diaryEntries').innerHTML = entries.map(function (entry) {
+        var first = entries[0];
+
+        /* 首页精简模式：只写一行最新日记摘要 + 缩略图；完整日记由 /diary 页面承载 */
+        var brief = $('diaryBrief');
+        if (brief && first) {
+            brief.textContent = cat.name + ' ' + first.label + '来了 ' + first.visits + ' 次，最喜欢' + first.slot +
+                '那顿，' + first.mood + '地吃完。';
+        }
+
+        var thumbs = $('diaryThumbs');
+        if (thumbs) {
+            var clips = ['进食', '晒太阳', '巡视', '打盹'];
+            var thumbHtml = clips.map(function (label) {
+                return '<div class="thumb" title="' + label + '">' + cat.emoji + '</div>';
+            });
+            if (state.diaryPhoto && state.diaryPhoto.catId === cat.id) {
+                thumbHtml.unshift('<div class="thumb diary-photo" title="用户共创照片"><img src="' + state.diaryPhoto.url + '" alt="用户上传的猫咪照片"></div>');
+            }
+            thumbs.innerHTML = thumbHtml.join('');
+        }
+
+        /* 完整日记卡片：首页已移出，元素不存在时跳过，函数保留供其他页面复用 */
+        var catName = $('diaryCatName');
+        var time = $('diaryTime');
+        var list = $('diaryEntries');
+        if (!catName || !time || !list) return;
+
+        catName.textContent = cat.emoji + ' ' + cat.name;
+        time.textContent = (8 + (cat.id % 3)) + ':' + (10 + (cat.id * 7) % 40) + ' 进入猫屋';
+        list.innerHTML = entries.map(function (entry) {
             return '' +
                 '<div class="diary-entry">' +
                     '<div class="diary-entry-head"><span>📅 ' + entry.label + '</span><span>' + entry.slot + '</span></div>' +
@@ -574,15 +623,6 @@
                     '<div class="diary-stats">🍖 投喂 ' + entry.feed + ' 次 · ⏱ 停留 ' + entry.stay + ' 分钟</div>' +
                 '</div>';
         }).join('');
-
-        var clips = ['进食', '晒太阳', '巡视', '打盹'];
-        var thumbs = clips.map(function (label) {
-            return '<div class="thumb" title="' + label + '">' + cat.emoji + '</div>';
-        });
-        if (state.diaryPhoto && state.diaryPhoto.catId === cat.id) {
-            thumbs.unshift('<div class="thumb diary-photo" title="用户共创照片"><img src="' + state.diaryPhoto.url + '" alt="用户上传的猫咪照片"></div>');
-        }
-        $('diaryThumbs').innerHTML = thumbs.join('');
     }
 
     /**
@@ -642,13 +682,17 @@
      * 目标 DOM：#catsCount, #catsGrid
      */
     function renderCats() {
+        /* 首页已不展示完整档案列表，元素不存在时直接跳过 */
+        var count = $('catsCount');
+        var grid = $('catsGrid');
+        if (!count || !grid) return;
         var list = filteredCats();
-        $('catsCount').textContent = '显示 ' + list.length + ' / ' + state.cats.length + ' 只';
+        count.textContent = '显示 ' + list.length + ' / ' + state.cats.length + ' 只';
         if (!list.length) {
-            $('catsGrid').innerHTML = '<div class="empty-state">没有符合筛选条件的猫咪，换个条件试试吧。</div>';
+            grid.innerHTML = '<div class="empty-state">没有符合筛选条件的猫咪，换个条件试试吧。</div>';
             return;
         }
-        $('catsGrid').innerHTML = list.map(function (cat) {
+        grid.innerHTML = list.map(function (cat) {
             return catCardHtml(cat, false);
         }).join('');
     }
@@ -676,18 +720,20 @@
      * 目标 DOM：#leaderboardList
      */
     function renderLeaderboard() {
-        var list = state.cats.slice().sort(function (a, b) { return b.feedCount - a.feedCount; }).slice(0, 5);
+        var box = $('leaderboardList');
+        if (!box) return;
+        var list = state.cats.slice().sort(function (a, b) { return b.feedCount - a.feedCount; }).slice(0, 4);
         if (!list.length) {
-            $('leaderboardList').innerHTML = '<div class="empty-state">暂无排行数据</div>';
+            box.innerHTML = '<div class="empty-state">暂无可切换的猫咪</div>';
             return;
         }
-        var medals = ['🥇', '🥈', '🥉'];
-        $('leaderboardList').innerHTML = list.map(function (cat, index) {
+        box.innerHTML = list.map(function (cat) {
+            var active = cat.id === state.currentCatId;
             return '' +
-                '<div class="leader-row" data-cat="' + cat.id + '">' +
-                    '<div class="leader-rank">' + (medals[index] || '#' + (index + 1)) + '</div>' +
-                    '<div><span class="leader-name">' + esc(cat.name) + '</span><span class="leader-loc">📍 ' + esc(cat.location) + '</span></div>' +
-                    '<div class="leader-score">' + fmt(cat.feedCount) + ' 次</div>' +
+                '<div class="leader-row' + (active ? ' active' : '') + '" data-cat="' + cat.id + '" role="button" tabindex="0">' +
+                    '<span class="leader-avatar" aria-hidden="true">' + cat.emoji + '</span>' +
+                    '<span class="leader-name">' + esc(cat.name) + '</span>' +
+                    '<span class="leader-state">' + (active ? '直播中' : (cat.health || '--')) + '</span>' +
                 '</div>';
         }).join('');
     }
@@ -708,7 +754,7 @@
                 time: formatRelative(item.time)
             };
         });
-        return state.localActivities.concat(apiItems).slice(0, 8);
+        return state.localActivities.concat(apiItems).slice(0, 3);
     }
 
     /**
@@ -717,12 +763,14 @@
      * 目标 DOM：#activityList
      */
     function renderActivities() {
+        var box = $('activityList');
+        if (!box) return;
         var items = activityItems();
         if (!items.length) {
-            $('activityList').innerHTML = '<div class="empty-state">暂无动态，投喂一次就会出现在这里。</div>';
+            box.innerHTML = '<p class="activity-empty">还没有公开动态，完成一次投喂或提交一条社区反馈后会出现在这里。</p>';
             return;
         }
-        $('activityList').innerHTML = items.map(function (item) {
+        box.innerHTML = items.map(function (item) {
             return '' +
                 '<div class="activity-row">' +
                     '<div class="activity-avatar">' + item.icon + '</div>' +
@@ -779,9 +827,9 @@
         var healthAlerts = state.cats.filter(function (cat) { return cat.health !== '健康'; });
         var emergency = state.notifications.filter(function (item) { return item.type === 'emergency'; }).length;
 
-        $('insightDevice').textContent = state.cats.length + ' 个猫咪点位已建档，摄像头、投喂器与环境传感器数据持续同步。';
-        $('insightAI').textContent = '累计完成 ' + fmt(totalFeeds) + ' 次投喂记录，' + healthAlerts.length + ' 只猫咪需要持续观察。';
-        $('insightGov').textContent = '已收到 ' + emergency + ' 条紧急提醒，社区反馈与治理建议正在跟进。';
+        $('insightDevice').textContent = state.cats.length + ' 个猫咪点位已建档；设备尚未接入，当前为演示数据。';
+        $('insightAI').textContent = '累计 ' + fmt(totalFeeds) + ' 次投喂记录（演示数据），' + healthAlerts.length + ' 只猫咪需要持续观察。';
+        $('insightGov').textContent = '已收到 ' + emergency + ' 条紧急提醒（演示数据），社区反馈与治理建议正在跟进。';
     }
 
     /**
@@ -791,25 +839,21 @@
      * 目标 DOM：#summaryAI, #summaryDevice, #summaryHealthDot, #summaryHealthTitle, #summaryHealthText
      */
     function renderSidebar() {
-        var totalFeeds = state.stats.total_feeds != null
-            ? Number(state.stats.total_feeds)
-            : state.cats.reduce(function (sum, cat) { return sum + cat.feedCount; }, 0);
         var healthAlerts = state.cats.filter(function (cat) { return cat.health !== '健康'; });
 
-        $('summaryAI').textContent = '已识别 ' + state.cats.length + ' 只猫咪，累计 ' + fmt(totalFeeds) + ' 次投喂记录。';
-        $('summaryDevice').textContent = state.cats.length + ' 个点位数据在线，环境传感器持续同步。';
+        /* S2 数据概览状态行：明确标注数据来源，避免误认为真实设备/AI 已接入 */
+        if ($('summaryAI')) $('summaryAI').textContent = '识别数据：演示（' + state.cats.length + ' 只）';
+        if ($('summaryDevice')) $('summaryDevice').textContent = '设备尚未接入';
 
         var dot = $('summaryHealthDot');
         var title = $('summaryHealthTitle');
         var text = $('summaryHealthText');
-        if (healthAlerts.length) {
-            dot.className = 'dot-status alert';
-            title.textContent = '轻度健康提醒';
-            text.textContent = healthAlerts.map(function (cat) { return '“' + cat.name + '”' + cat.health; }).join('、') + '，建议继续观察。';
-        } else {
-            dot.className = 'dot-status';
-            title.textContent = '健康状态良好';
-            text.textContent = '当前所有猫咪健康记录正常，未发现异常。';
+        if (dot) dot.className = healthAlerts.length ? 'dot-status alert' : 'dot-status';
+        if (title) title.textContent = healthAlerts.length ? '轻度健康提醒' : '健康状态良好';
+        if (text) {
+            text.textContent = healthAlerts.length
+                ? healthAlerts.map(function (cat) { return '“' + cat.name + '”' + cat.health; }).join('、') + '，建议持续观察'
+                : '当前所有猫咪健康记录正常';
         }
     }
 
@@ -876,6 +920,7 @@
     function renderAdoptionProgress() {
         var empty = $('adoptTrackEmpty');
         var progress = $('adoptTrackProgress');
+        if (!progress) return;
         var app = null;
         try {
             app = JSON.parse(localStorage.getItem(STORAGE.adoption) || 'null');
@@ -883,15 +928,15 @@
             app = null;
         }
         if (!app) {
-            empty.hidden = false;
+            if (empty) empty.hidden = false;
             progress.hidden = true;
             progress.innerHTML = '';
             return;
         }
-        empty.hidden = true;
+        if (empty) empty.hidden = true;
         progress.hidden = false;
         progress.innerHTML = '' +
-            '<p class="muted" style="font-size:0.8rem;line-height:1.6;margin-bottom:8px;">' +
+            '<p class="muted" style="font-size:0.9375rem;line-height:1.6;margin-bottom:8px;">' +
                 '已提交 <strong>' + esc(app.catName) + '</strong> 的领养申请，当前处于线上试养审核阶段。' +
             '</p>' +
             '<div class="track-steps">' +
@@ -1455,6 +1500,7 @@
         state.currentCatId = cat.id;
         renderLive();
         renderDiary();
+        renderLeaderboard();
     }
 
     /**
@@ -1481,33 +1527,39 @@
     async function feedCurrentCat() {
         var cat = currentCat();
         if (!cat) return;
-        var pack = state.selectedPack;
         animateLiveCat();
 
         var result;
         try {
-            result = await apiPost('/api/feed', {
-                cat_id: cat.id,
-                user_name: state.user ? state.user.nickname : '爱心用户',
-                amount: pack.amount
-            });
+            // 登录用户走 /api/feed（有鉴权），游客走 /api/feed-as-guest。
+            // /api/feed 已移除匿名处理，游客直连会返回 401。
+            // 份量与积分由服务端决定；套餐仅演示交互，不随请求发送金额/份量。
+            if (state.user) {
+                result = await apiPost('/api/feed', { cat_id: cat.id });
+            } else {
+                result = await apiPost('/api/feed-as-guest', {
+                    cat_id: cat.id,
+                    guest_id: getGuestId()
+                });
+            }
         } catch (err) {
             result = { success: false, message: '接口暂不可用' };
         }
 
-        var amount = pack.amount;
-        if (result.success) {
-            cat.feedCount = Number(result.feed_count != null ? result.feed_count : cat.feedCount + amount);
-            showToast('已为 ' + cat.name + ' 投喂 ' + amount + ' 份 · ' + pack.label);
-        } else {
-            cat.feedCount += amount;
-            state.stats.total_feeds = Number(state.stats.total_feeds || 0) + amount;
-            showToast((result.message || '接口暂不可用') + '，已本地记录这次投喂');
+        if (!result.success) {
+            // 失败绝不能篡改已确认统计：不累加 feedCount / total_feeds，
+            // 也不写入「投喂成功」的活动记录，避免刷新后数据回弹造成误导。
+            showToast(result.message || '投喂失败，请检查网络后重试');
+            return;
         }
+
+        // 只信服务端的投喂计数；缺字段时保守地从当前值 +1（一次投喂=一条记录）。
+        cat.feedCount = Number(result.feed_count != null ? result.feed_count : (cat.feedCount || 0) + 1);
+        showToast('已为 ' + cat.name + ' 记录一次投喂');
 
         state.localActivities.unshift({
             icon: '🍖',
-            text: '你为“' + cat.name + '”投喂了 ' + pack.label + '（' + amount + ' 份）',
+            text: '你为“' + cat.name + '”投喂了一次',
             tag: '投喂',
             time: '刚刚'
         });
@@ -1600,21 +1652,21 @@
     function bindStaticEvents() {
         if ($('feedBtn')) $('feedBtn').addEventListener('click', feedCurrentCat);
 
-        $('heroFeedBtn').addEventListener('click', function () {
-            scrollToSection('liveSection');
-            showToast('已带你到云直播和投喂区域');
+        /* Hero 主 CTA：参与守护，滚动到 S5；次级 CTA：领养，跳转 /adopt */
+        if ($('heroFeedBtn')) $('heroFeedBtn').addEventListener('click', function () {
+            scrollToSection('joinSection');
+            showToast('投喂、志愿、社区共治，选一种方式参与守护');
         });
-        $('heroLearnBtn').addEventListener('click', function () {
-            scrollToSection('insightSection');
-            showToast('已跳转到 AI × IoT 管理概览');
+        if ($('heroLearnBtn')) $('heroLearnBtn').addEventListener('click', function () {
+            window.location.href = '/adopt';
         });
-        $('viewCatBtn').addEventListener('click', function () {
+        if ($('viewCatBtn')) $('viewCatBtn').addEventListener('click', function () {
             if (state.currentCatId) showCatDetail(state.currentCatId);
         });
         if ($('catInfoBtn')) $('catInfoBtn').addEventListener('click', function () {
             if (state.currentCatId) showCatDetail(state.currentCatId);
         });
-        $('diaryRefreshBtn').addEventListener('click', function () {
+        if ($('diaryRefreshBtn')) $('diaryRefreshBtn').addEventListener('click', function () {
             if (!state.cats.length) return;
             var index = state.cats.findIndex(function (cat) { return cat.id === state.currentCatId; });
             var next = state.cats[(index + 1) % state.cats.length];
@@ -1629,7 +1681,7 @@
         });
         if ($('shareLiveBtn')) $('shareLiveBtn').addEventListener('click', openShareModal);
         $('openReportBtn').addEventListener('click', openReportModal);
-        $('adoptNoticeBtn').addEventListener('click', openAdoptNotice);
+        if ($('adoptNoticeBtn')) $('adoptNoticeBtn').addEventListener('click', openAdoptNotice);
         $('adoptNoticeBtn2').addEventListener('click', openAdoptNotice);
         $('missingBannerClose').addEventListener('click', function () {
             state.missingDismissed = true;
@@ -1684,7 +1736,7 @@
             });
         });
 
-        $('catsFilter').addEventListener('click', function (event) {
+        if ($('catsFilter')) $('catsFilter').addEventListener('click', function (event) {
             var chip = event.target.closest('.filter-chip');
             if (!chip) return;
             state.filter = chip.getAttribute('data-filter');
@@ -1695,7 +1747,7 @@
             renderCats();
         });
 
-        $('catsGrid').addEventListener('click', function (event) {
+        if ($('catsGrid')) $('catsGrid').addEventListener('click', function (event) {
             var card = event.target.closest('.cat-card');
             if (card) showCatDetail(Number(card.getAttribute('data-cat')));
         });
@@ -1721,6 +1773,14 @@
         $('leaderboardList').addEventListener('click', function (event) {
             var row = event.target.closest('[data-cat]');
             if (!row) return;
+            switchCat(Number(row.getAttribute('data-cat')));
+            scrollToSection('liveSection');
+        });
+        $('leaderboardList').addEventListener('keydown', function (event) {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            var row = event.target.closest('[data-cat]');
+            if (!row) return;
+            event.preventDefault();
             switchCat(Number(row.getAttribute('data-cat')));
             scrollToSection('liveSection');
         });

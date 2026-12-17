@@ -26,6 +26,9 @@ jobs:
       - name: Ruff 静态检查
         run: ruff check .
 
+      - name: 依赖声明一致性（pyproject vs requirements）
+        run: python scripts/check_deps.py
+
       - name: 契约测试（schema 与 pydantic 对齐）
         run: pytest tests/contract -q
 

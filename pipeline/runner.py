@@ -19,9 +19,14 @@ import json
 import logging
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-from catvision_contracts import CatFaceModule, EarNotchModule
+from catvision_contracts import (
+    CatFaceModule,
+    EarNotchModule,
+    ShapeError,
+    validate_ear_results,
+)
 
 from .aggregate import TrackAggregator
 from .bus import EventBus
@@ -124,6 +129,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--jsonl", default=None, help="把事件同时写 JSONL")
     p.add_argument("--real-feed", action="store_true", help="真的触发投粮（默认 dry-run）")
     p.add_argument("--track-timeout", type=float, default=3.0)
+    p.add_argument("--min-frames", type=int, default=3,
+                   help="单个 track 至少观测多少帧才产出事件（默认 3，防抖）")
     p.add_argument("--quiet", action="store_true", help="只打印最终结果")
     p.add_argument("-v", "--verbose", action="store_true")
     return p
@@ -152,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.jsonl:
         bus.to_jsonl(args.jsonl)
 
-    agg = TrackAggregator(track_timeout=args.track_timeout)
+    agg = TrackAggregator(track_timeout=args.track_timeout, min_frames=args.min_frames)
     engine = DecisionEngine(
         DecisionConfig(dry_run=not args.real_feed, feed_requires_single_cat=True),
         store=store,
@@ -182,10 +189,17 @@ def main(argv: list[str] | None = None) -> int:
 
                 faces = face_mod.analyze(packet)
                 ears = ear_mod.analyze(packet, faces)
+                # P1-D：模块输出关联校验，track_id 不匹配就地失败，
+                # 避免把 A 猫的剪耳结论聚合到 B 猫身上。
+                try:
+                    validate_ear_results(faces, ears)
+                except ShapeError as exc:
+                    print(f"[契约违规] 第 {frame_count} 帧：{exc}", file=sys.stderr)
+                    return 2
                 agg.update(packet, faces, ears)
 
                 # 每帧都检查有没有猫离开画面；离开就出事件
-                for ev in agg.flush_stale(datetime.now(timezone.utc)):
+                for ev in agg.flush_stale(datetime.now(UTC)):
                     _emit(ev, bus, engine, store)
 
                 if not args.quiet and frame_count % 10 == 0:

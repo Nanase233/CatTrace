@@ -1,10 +1,20 @@
+# CatTrace Web（Flask API + 用户/救助业务）。
+# 注意：本服务只负责 Web 业务，不承担实时 AI 推理——推理跑在 Raspberry Pi 侧
+# （见 deploy/README.md）。不要把推理作为 Gunicorn worker 的启动副作用。
 services:
   - type: web
     name: cattrace
     runtime: python
+    # free 计划无持久化磁盘：data.json 会在实例重启/重新部署后丢失，仅适合演示。
+    # 生产环境请改用付费计划 + 持久化磁盘，并按下述 PROJECTCAT_DATA_FILE 指向挂载目录；
+    # 更稳妥的长期方案是将业务数据迁移到 PostgreSQL。
     plan: free
     buildCommand: pip install -r requirements.txt gunicorn
     startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.0
+      # 仅在平台已挂载持久化磁盘并指向 /var/data 时取消注释，否则应用会退回到
+      # 仓库内的 data.json（重启即丢失），这是当前 free 计划的已知限制。
+      # - key: PROJECTCAT_DATA_FILE
+      #   value: /var/data/data.json

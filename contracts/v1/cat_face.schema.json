@@ -12,7 +12,12 @@
     "track_id": { "type": "string", "minLength": 1 },
     "bbox": {
       "type": "array", "minItems": 4, "maxItems": 4,
-      "items": { "type": "number" },
+      "prefixItems": [
+        { "type": "number", "minimum": 0, "description": "x：左上角横坐标，非负" },
+        { "type": "number", "minimum": 0, "description": "y：左上角纵坐标，非负" },
+        { "type": "number", "exclusiveMinimum": 0, "description": "w：宽度，必须为正" },
+        { "type": "number", "exclusiveMinimum": 0, "description": "h：高度，必须为正" }
+      ],
       "description": "[x, y, w, h] 像素，左上角 + 宽高"
     },
     "det_score": { "type": "number", "minimum": 0, "maximum": 1 },
