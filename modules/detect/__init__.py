@@ -112,7 +112,9 @@ class CatDetector:
     参数
     ----
     model_path : ONNX 权重。默认按 ``MODEL_CANDIDATES`` 找。
-    input_size : 导出时的输入边长（320）。传错不会报错，但框会偏。
+    input_size : 导出时的输入边长；不传则从 ONNX 输入形状自动推断
+        （静态 4D 输入取高宽，动态形状退回 320）。传错会静默出歪框，
+        所以一般不用手动给。
     conf_thres : 低于它的框直接丢，默认 0.25。
     iou_thres  : NMS 阈值，默认 0.45。
     """
@@ -121,7 +123,7 @@ class CatDetector:
         self,
         model_path: str | Path | None = None,
         *,
-        input_size: int = INPUT_SIZE,
+        input_size: int | None = None,
         conf_thres: float = DEFAULT_CONF,
         iou_thres: float = DEFAULT_IOU,
         intra_op_threads: int = 2,
@@ -148,10 +150,22 @@ class CatDetector:
         self.input_name = self.session.get_inputs()[0].name
         self.output_name = self.session.get_outputs()[0].name
         self.model_path = path
-        self.input_size = input_size
+        if input_size is None:
+            shape = self.session.get_inputs()[0].shape
+            if (
+                len(shape) == 4
+                and isinstance(shape[2], int)
+                and isinstance(shape[3], int)
+                and shape[2] == shape[3]
+                and shape[2] > 0
+            ):
+                input_size = int(shape[2])
+            else:
+                input_size = INPUT_SIZE
+        self.input_size = int(input_size)
         self.conf_thres = conf_thres
         self.iou_thres = iou_thres
-        self.model_version = f"{path.stem}-{input_size}-v0"
+        self.model_version = f"{path.stem}-{self.input_size}-v0"
 
     @staticmethod
     def _find_model() -> Path:
@@ -258,11 +272,16 @@ def _cli() -> int:
     ap = argparse.ArgumentParser(description="用 YOLOv8n 在单张图上找猫")
     ap.add_argument("image")
     ap.add_argument("--model", default="")
+    ap.add_argument("--input-size", type=int, default=0, help="默认 0=从 ONNX 输入形状自动推断")
     ap.add_argument("--conf", type=float, default=DEFAULT_CONF)
     ap.add_argument("--save", default="", help="把框画到图上另存")
     args = ap.parse_args()
 
-    det = CatDetector(args.model or None, conf_thres=args.conf)
+    det = CatDetector(
+        args.model or None,
+        input_size=args.input_size or None,
+        conf_thres=args.conf,
+    )
     with Image.open(args.image) as im:
         im = im.convert("RGB")
         boxes = det.detect(im, packet_id="cli")
