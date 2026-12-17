@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, timedelta
 
 from catvision_contracts import EarSide, EventCat, EventNeutered, Evidence
 
@@ -87,7 +87,8 @@ def test_aggregator_unknown_when_no_match() -> None:
 
     agg = TrackAggregator(track_timeout=999)
     ident = Identity(cat_id=None, name=None, similarity=0.55, decision="unknown", gallery_version="g1")
-    for i in range(2):
+    # 默认 min_frames=3：至少喂 3 帧才产出事件（本测试意图是验证 unknown 判定，与帧数无关）。
+    for i in range(3):
         p = sample_frame_packet(seq=i)
         agg.update(p, [sample_cat_face(identity=ident)], [])
     ev = agg.flush_all()[0]
@@ -199,10 +200,10 @@ def test_feed_respects_six_hour_cooldown() -> None:
 
 
 def test_feed_allowed_after_cooldown() -> None:
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     store = Store(":memory:")
-    old = datetime.now(timezone.utc) - timedelta(hours=7)
+    old = datetime.now(UTC) - timedelta(hours=7)
     store.conn.execute("INSERT INTO feed_log VALUES (?,?)", ("cat-001", old.isoformat()))
     store.conn.commit()
     engine = DecisionEngine(DecisionConfig(dry_run=True), store=store)

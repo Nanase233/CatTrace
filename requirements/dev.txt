@@ -1,6 +1,8 @@
 -r base.txt
 
-# 开发 / CI
+# 开发 / CI。与 pyproject.toml [project.optional-dependencies].dev 保持一致。
+# 单测会 import modules/pipeline 直接用到 numpy，CI 仅装 .[dev]，故这里必须包含 numpy。
 pytest>=8
 jsonschema>=4.20
 ruff>=0.4
+numpy>=1.24

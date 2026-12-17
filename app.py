@@ -6,6 +6,8 @@ import threading
 import time
 import uuid
 import functools
+import hmac
+import secrets
 from datetime import datetime, timedelta
 
 # 导入自学习模块
@@ -69,6 +71,24 @@ def _get_user_by_token(token):
         if u.get('token') == token:
             return u
     return None
+
+def _check_admin_token():
+    """校验管理员静态令牌。未配置 ADMIN_TOKEN 时一律拒绝。"""
+    if not ADMIN_TOKEN:
+        return False
+    token = request.headers.get('X-Admin-Token') or ''
+    return hmac.compare_digest(token, ADMIN_TOKEN)
+
+def admin_required(f):
+    """要求请求携带有效的管理员令牌（未配置时路由视为不存在）。"""
+    @functools.wraps(f)
+    def wrapper(*args, **kwargs):
+        if not ADMIN_TOKEN:
+            return jsonify({'error': 'Not found'}), 404
+        if not _check_admin_token():
+            return jsonify({'error': 'Unauthorized'}), 401
+        return f(*args, **kwargs)
+    return wrapper
 
 @app.context_processor
 def inject_cache_bust():
@@ -590,61 +610,6 @@ def get_unread_notification_count():
     # 目前返回 0，因为所有通知都是模拟的
     return jsonify({'count': 0})
 
-@app.route('/api/feed', methods=['POST'])
-def feed_cat():
-    if not request.is_json:
-        return jsonify({'success': False, 'message': '请求格式错误'}), 400
-
-    req_data = request.get_json(silent=True) or {}
-    cat_id = _to_int(req_data.get('cat_id'))
-    if not cat_id:
-        return jsonify({'success': False, 'message': 'cat_id 不合法'}), 400
-
-    user_name = _clean_str(req_data.get('user_name'), 32) or '匿名用户'
-    
-    data = load_data()
-    
-    target_cat = None
-    for cat in data['cats']:
-        if cat.get('id') == cat_id:
-            target_cat = cat
-            break
-    if not target_cat:
-        return jsonify({'success': False, 'message': '猫咪不存在'}), 404
-
-    target_cat['feed_count'] = int(target_cat.get('feed_count', 0) or 0) + 1
-    
-    # 记录投喂日志
-    log = {
-        'id': _next_id(data['feed_logs']),
-        'cat_id': cat_id,
-        'user_name': user_name,
-        'time': datetime.now().isoformat(timespec='seconds')
-    }
-    data['feed_logs'].append(log)
-    if len(data['feed_logs']) > MAX_FEED_LOGS:
-        data['feed_logs'] = data['feed_logs'][-MAX_FEED_LOGS:]
-    
-    save_data(data)
-    
-    # ⭐ 触发自学习引擎
-    try:
-        user = getattr(request, '_current_user', None)
-        user_id = user.get('id') if user else None
-        learning_engine.on_feed(cat_id, user_id=user_id, user_name=user_name)
-        # 同步学习数据到 data.json
-        learning_engine._save_to_data(data)
-        save_data(data)
-    except Exception:
-        pass  # 自学习失败不影响投喂主流程
-    
-    return jsonify({
-        'success': True,
-        'message': f'投喂成功！{user_name} 投喂了 {target_cat.get("name", "猫咪")}',
-        'cat_id': cat_id,
-        'feed_count': target_cat['feed_count']
-    })
-
 @app.route('/api/feed-logs')
 def get_feed_logs():
     data = load_data()
@@ -733,6 +698,7 @@ def apply_adoption():
     return jsonify({'success': True, 'message': '领养申请已提交，我们会尽快审核！'})
 
 @app.route('/api/cleanup-logs', methods=['POST'])
+@admin_required
 def cleanup_logs():
     """清理过期的投喂记录，保留最近 100 条"""
     data = load_data()
@@ -747,17 +713,18 @@ def cleanup_logs():
     return jsonify({'success': True, 'message': '记录数量正常，无需清理'})
 
 @app.route('/api/export')
+@admin_required
 def export_data():
     data = load_data()
+    # 导出数据含用户 Token、手机号、身份证号、联系人等敏感字段，
+    # 即便管理员导出也不应泄露可直接冒用身份的登录凭证。
+    for user in data.get('users', []):
+        user.pop('token', None)
     return jsonify(data)
 
 @app.route('/api/admin/reset', methods=['POST'])
+@admin_required
 def admin_reset():
-    if not ADMIN_TOKEN:
-        return jsonify({'error': 'Not found'}), 404
-    token = request.headers.get('X-Admin-Token') or ''
-    if token != ADMIN_TOKEN:
-        return jsonify({'error': 'Unauthorized'}), 401
     data = load_default_data()
     save_data(data)
     return jsonify({'success': True})
@@ -845,8 +812,18 @@ def get_reports():
         reports = [r for r in reports if r.get('status') == status]
     if cat_id:
         reports = [r for r in reports if r.get('cat_id') == cat_id]
-    
-    return jsonify(reports[-50:][::-1])
+
+    # 公开列表只返回白名单字段，举报人姓名/联系方式等敏感信息
+    # 不得出现在无需鉴权的接口中；管理员如需读取应走单独的受保护接口。
+    public_fields = (
+        'id', 'cat_id', 'cat_name', 'report_type', 'description',
+        'status', 'time', 'is_emergency'
+    )
+    public_reports = [
+        {key: r.get(key) for key in public_fields}
+        for r in reports[-50:][::-1]
+    ]
+    return jsonify(public_reports)
 
 @app.route('/api/volunteer/apply', methods=['POST'])
 def apply_volunteer():
@@ -952,14 +929,9 @@ def get_emergency_alerts():
     return jsonify(result[-20:][::-1])
 
 @app.route('/api/emergency/alert/<int:alert_id>/resolve', methods=['POST'])
+@admin_required
 def resolve_alert(alert_id):
     """解决紧急求助"""
-    if not ADMIN_TOKEN:
-        return jsonify({'error': 'Not found'}), 404
-    token = request.headers.get('X-Admin-Token') or ''
-    if token != ADMIN_TOKEN:
-        return jsonify({'error': 'Unauthorized'}), 401
-
     data = load_data()
     for alert in data.get('emergency_alerts', []):
         if alert.get('id') == alert_id:
@@ -971,18 +943,26 @@ def resolve_alert(alert_id):
     return jsonify({'success': False, 'message': '求助不存在'}), 404
 
 @app.route('/api/location/<int:cat_id>')
+@optional_login
 def get_cat_location(cat_id):
-    """获取猫咪位置（根据权限返回不同精度）"""
+    """获取猫咪位置（根据权限返回不同精度）
+
+    精确位置只依据服务端认证得到的用户身份判定：
+    当前登录用户的手机号需匹配一条已认证、已通过的志愿者记录。
+    不再信任客户端传入的 volunteer_id（可任意伪造）。
+    """
     data = load_data()
-    
-    # 检查是否为认证志愿者
+    user = getattr(request, '_current_user', None)
+
     is_volunteer = False
-    volunteer_id = request.args.get('volunteer_id')
-    if volunteer_id:
-        for vol in data.get('volunteers', []):
-            if str(vol.get('id')) == str(volunteer_id) and vol.get('verified'):
-                is_volunteer = True
-                break
+    if user:
+        phone = user.get('phone')
+        is_volunteer = any(
+            vol.get('phone') == phone
+            and vol.get('verified') is True
+            and vol.get('status') == 'approved'
+            for vol in data.get('volunteers', [])
+        )
 
     for cat in data['cats']:
         if cat['id'] == cat_id:
@@ -996,7 +976,7 @@ def get_cat_location(cat_id):
                 'location': location,
                 'is_precise': is_volunteer
             })
-    
+
     return jsonify({'error': 'Cat not found'}), 404
 
 # ========== 认证系统 API ==========
@@ -1015,9 +995,13 @@ def auth_login():
     if not phone or len(phone) < 11 or not phone.isdigit():
         return jsonify({'success': False, 'message': '请输入正确的手机号'}), 400
 
-    # MVP 阶段：验证码固定为 8888
-    if code != '8888':
-        return jsonify({'success': False, 'message': '验证码错误，请重试（测试验证码：8888）'}), 400
+    # 短信服务尚未接入：仅当显式配置测试码时才允许固定验证码登录。
+    # 生产环境不得配置该变量，避免任意手机号冒用登录。
+    test_code = os.environ.get('CATTRACE_TEST_LOGIN_CODE')
+    if not test_code:
+        return jsonify({'success': False, 'message': '验证码服务尚未配置'}), 503
+    if not secrets.compare_digest(code, test_code):
+        return jsonify({'success': False, 'message': '验证码错误'}), 400
 
     data = load_data()
 
@@ -1558,6 +1542,7 @@ def post_learning_feedback():
     return jsonify({'success': True, 'message': '反馈已记录'})
 
 @app.route('/api/learning/train', methods=['POST'])
+@admin_required
 def post_learning_train():
     """触发模型重新训练"""
     result = learning_engine.retrain()
@@ -1566,6 +1551,42 @@ def post_learning_train():
     learning_engine._save_to_data(data)
     save_data(data)
     return jsonify(result)
+
+# ========== 健康检查 ==========
+# 区分「进程存活」与「依赖就绪」：数据库短暂故障不应让平台误判进程崩溃。
+@app.route('/health/live')
+def health_live():
+    """进程存活探针：只要 Web 进程能响应就算存活，不触碰任何依赖。"""
+    return jsonify({'status': 'ok'}), 200
+
+@app.route('/health/ready')
+def health_ready():
+    """就绪探针：数据文件可读 + 可写。失败返回 503，但不影响 /health/live。"""
+    try:
+        init_data()
+        with DATA_LOCK:
+            with open(DATA_FILE, 'r', encoding='utf-8') as f:
+                json.load(f)
+            # 以追加模式探测可写性，不修改业务数据内容
+            writable = os.access(DATA_FILE, os.W_OK) or os.access(os.path.dirname(DATA_FILE) or '.', os.W_OK)
+        if not writable:
+            return jsonify({'status': 'not_ready', 'data': 'not_writable'}), 503
+        return jsonify({'status': 'ready', 'data': 'ok'}), 200
+    except Exception as exc:
+        return jsonify({'status': 'not_ready', 'data': str(exc)}), 503
+
+@app.route('/api/device/status')
+def device_status():
+    """设备/推理接入状态。当前数据来自本地 JSON 演示数据源，非真实设备。"""
+    live_url = os.environ.get('CATTRACE_LIVE_URL')
+    return jsonify({
+        'device_online': bool(live_url),
+        'inference_mode': 'demo' if not live_url else 'live-proxy',
+        'data_source': 'local-json' if not live_url else 'live-proxy',
+        'last_report_at': None,
+        'mock': not bool(live_url),
+        'message': '演示数据源' if not live_url else '已配置直播代理',
+    }), 200
 
 # 实时直播：浏览器同源代理到树莓派 MJPEG（未配 CATTRACE_LIVE_URL 时自动关闭）
 register_live_proxy(app)

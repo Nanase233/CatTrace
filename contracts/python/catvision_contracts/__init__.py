@@ -36,6 +36,7 @@ from .validate import (
     resolve_ref,
     validate,
     validate_dict,
+    validate_ear_results,
 )
 
 __all__ = [
@@ -45,6 +46,6 @@ __all__ = [
     "Landmarks", "NeuteredVerdict", "Quality", "SourceInfo", "Votes",
     "new_id", "utcnow",
     "SCHEMAS", "SCHEMA_DIR", "ShapeError", "check_shape", "load_schema",
-    "resolve_ref", "validate", "validate_dict",
+    "resolve_ref", "validate", "validate_dict", "validate_ear_results",
     "CatFaceModule", "EarNotchModule",
 ]

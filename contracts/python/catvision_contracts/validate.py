@@ -144,3 +144,28 @@ def validate(name: str, obj) -> None:
     except ImportError:
         return
     validate_dict(name, data)
+
+
+def validate_ear_results(faces, ears) -> None:
+    """校验模块输出关联关系：CatFace 与 EarNotch 必须按 track_id 一一对应。
+
+    Protocol 只描述接口签名，不会验证实现真正返回了什么。模块若返回重复
+    track_id、漏掉某张脸、或塞入不存在的 track_id，下游聚合会静默错配
+    （把 A 猫的剪耳结论记到 B 猫头上）。这里在模块边界立刻拒绝，符合契约
+    「ear 输出与 face 一一对应」的约定。
+
+    空 faces + 空 ears 合法（画面里没有猫）。
+    """
+    face_ids = [f.track_id for f in faces]
+    ear_ids = [e.track_id for e in ears]
+
+    if len(ear_ids) != len(set(ear_ids)):
+        raise ShapeError("EarNotch 出现重复 track_id")
+
+    if set(face_ids) != set(ear_ids):
+        missing = sorted(set(face_ids) - set(ear_ids))
+        extra = sorted(set(ear_ids) - set(face_ids))
+        raise ShapeError(
+            "CatFace 与 EarNotch 的 track_id 不匹配"
+            f"（缺少 ear: {missing}，多余 ear: {extra}）"
+        )

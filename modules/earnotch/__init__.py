@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import platform
 from pathlib import Path
 
@@ -43,6 +44,8 @@ MODEL_CANDIDATES = (
     ROOT / "models" / "earnotch_resnet18_v0.onnx",
 )
 DEFAULT_BAND = 0.12
+
+log = logging.getLogger("catvision.earnotch")
 
 
 class EarNotchModel:
@@ -132,8 +135,36 @@ class EarNotchModel:
     def analyze(self, packet: FramePacket, faces: list[CatFace]) -> list[EarNotch]:
         if not faces:
             return []
-        with Image.open(packet.image_path) as im:
-            image = ImageOps.exif_transpose(im).convert("RGB")
+
+        # 当前模型是整图级分类器：它对整帧给出 P(notched)，无法把该概率
+        # 可靠归属到某一只猫。多猫同框时一律返回 unknown，宁可不判，也不能
+        # 把同一结论复制到多只猫身上（会导致认错猫 / 误建 TNR 任务）。
+        # 可靠的多猫归属需要逐猫 ROI 裁剪 + 专门训练的 ROI 模型。
+        if len(faces) > 1:
+            log.info(
+                "多猫同框（%d 只，packet=%s）：整图模型无法逐猫归属，全部返回 unknown",
+                len(faces), packet.packet_id,
+            )
+            return [
+                self._unknown(packet, face, "multi_cat_frame_requires_roi_model")
+                for face in faces
+            ]
+
+        # 图片损坏/无法解码是输入问题，应隔离为本次推理 unknown，
+        # 而不是向上抛异常拖垮整条流水线。只捕获解码相关的已知异常，
+        # 并记录帧标识，避免静默吞掉程序缺陷。
+        try:
+            with Image.open(packet.image_path) as im:
+                image = ImageOps.exif_transpose(im).convert("RGB")
+                image.load()  # 强制真正解码，延迟捕获截断/损坏的 JPEG
+        except (OSError, ValueError) as exc:
+            log.warning("图片读取/解码失败（packet=%s, path=%s）：%s",
+                        packet.packet_id, packet.image_path, exc)
+            return [
+                self._unknown(packet, face, "image_read_failed")
+                for face in faces
+            ]
+
         return [self._one(packet, face, image) for face in faces]
 
     # -------------------------------------------------------------- internal

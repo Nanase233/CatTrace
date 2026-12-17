@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -15,12 +16,16 @@ from catvision_contracts import ActionEvent, DetectionEvent
 
 Handler = Callable[[Any], None]
 
+# 内存只保留最近事件用于观测/调试；完整历史交给 SQLite 与 JSONL。
+DEFAULT_CACHE_SIZE = 1000
+
 
 class EventBus:
-    def __init__(self) -> None:
+    def __init__(self, cache_size: int = DEFAULT_CACHE_SIZE) -> None:
         self._subs: list[Handler] = []
-        self.detections: list[DetectionEvent] = []
-        self.actions: list[ActionEvent] = []
+        # 有界 deque：长期运行不会无界增长；迭代、len、索引与 list 兼容。
+        self.detections: deque[DetectionEvent] = deque(maxlen=cache_size)
+        self.actions: deque[ActionEvent] = deque(maxlen=cache_size)
         self._jsonl = None
 
     # -- 订阅 -------------------------------------------------------------
@@ -30,7 +35,8 @@ class EventBus:
     def to_jsonl(self, path: str | Path) -> None:
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        self._jsonl = p.open("w", encoding="utf-8")
+        # 追加模式：重启后不清空历史审计记录。
+        self._jsonl = p.open("a", encoding="utf-8")
 
     # -- 发布 -------------------------------------------------------------
     def publish(self, event) -> None:

@@ -26,6 +26,13 @@ from catvision_contracts import ActionEvent, DetectionEvent, new_id, utcnow
 
 log = logging.getLogger("catvision.decide")
 
+# 存储读取失败时用于阻断动作的标记，写入 ActionEvent.reason 便于审计。
+STORE_ERROR_REASON = "blocked_due_to_store_error"
+
+
+class _StoreUnavailable(Exception):
+    """状态存储不可用：驱动硬件的动作必须 fail closed。"""
+
 
 @dataclass
 class DecisionConfig:
@@ -47,9 +54,33 @@ class DecisionEngine:
     # -- 主入口 -----------------------------------------------------------
     def decide(self, event: DetectionEvent) -> list[ActionEvent]:
         out: list[ActionEvent] = []
-        out.extend(self._feed(event))
-        out.extend(self._tnr(event))
+        # 存储异常时 fail closed：不放行任何可能驱动硬件的真实动作，
+        # 改为产出一条 skipped 阻断事件供审计/告警。dry-run 本身不开电机，
+        # 但仍记录阻断原因，保证行为一致、可观测。
+        try:
+            out.extend(self._feed(event))
+        except _StoreUnavailable:
+            out.append(self._blocked(event, "FEED_DISPENSE", "投粮冷却/防抖记录读取失败"))
+        try:
+            out.extend(self._tnr(event))
+        except _StoreUnavailable:
+            out.append(self._blocked(event, "TNR_TASK_CREATED", "TNR 去重记录读取失败"))
         return out
+
+    def _blocked(self, event: DetectionEvent, action_type: str, detail: str) -> ActionEvent:
+        """存储故障时的阻断事件：不携带可执行 payload，状态为 skipped。"""
+        log.error("存储异常，阻断动作：%s（track=%s cat=%s）",
+                  detail, event.track_id, event.cat.cat_id)
+        return ActionEvent(
+            event_id=new_id("act"),
+            emitted_at=utcnow(),
+            type=action_type,
+            track_id=event.track_id,
+            cat_id=event.cat.cat_id,
+            reason=f"{STORE_ERROR_REASON}: {detail}",
+            payload={"blocked": True, "dry_run": self.cfg.dry_run},
+            status="skipped",
+        )
 
     def _debounced(self, event: DetectionEvent, action_type: str, now: datetime) -> bool:
         key = (event.camera_id, event.track_id, action_type)
@@ -59,8 +90,9 @@ class DecisionEngine:
         if self.store is not None:
             try:
                 last_db = self.store.last_action_at(event.track_id, action_type)
-            except Exception:
-                last_db = None
+            except Exception as exc:
+                # 不把"读取失败"当作"没有历史记录"而放行。
+                raise _StoreUnavailable(f"读取 {action_type} 防抖记录失败") from exc
             if last_db is not None and (now - last_db).total_seconds() < self.cfg.debounce_seconds:
                 self._recent[key] = last_db
                 return True
@@ -122,8 +154,10 @@ class DecisionEngine:
             return None
         try:
             return self.store.last_feed_at(cat_id)
-        except Exception:
-            return None
+        except Exception as exc:
+            # 查不到冷却记录 != 从未投喂。读取失败必须向上抛出以阻断投粮，
+            # 不能伪装成 utcnow() 或 None 让硬件动作放行。
+            raise _StoreUnavailable("读取投粮冷却记录失败") from exc
 
     # -- TNR --------------------------------------------------------------
     def _tnr(self, event: DetectionEvent) -> list[ActionEvent]:
@@ -137,18 +171,51 @@ class DecisionEngine:
         if self._debounced(event, "TNR_TASK_CREATED", now):
             return []
 
+        cat_id = event.cat.cat_id
+        # 业务级去重：track_id 每次进画面都会变，不能阻止同一只猫反复建任务。
+        # 以稳定主体 cat_id + 业务周期（当天）去重；周期可通过配置扩展。
+        if cat_id and self.store is not None:
+            try:
+                last = self.store.last_action_at_for_cat(cat_id, "TNR_TASK_CREATED")
+            except Exception as exc:
+                raise _StoreUnavailable("读取 TNR 业务去重记录失败") from exc
+            if last is not None and last.date() == now.date():
+                log.info("跳过 TNR：cat %s 当天已有任务（业务去重）", cat_id)
+                return []
+
+        # 未知身份不生成指向具体猫的 TNR 任务，避免认错猫；
+        # 改为待核验观察任务（reason 明确标注），由人工确认后再建任务。
+        if not cat_id or event.cat.decision != "matched":
+            log.info("未剪耳但身份未确认：生成待核验观察，不建具体猫的 TNR 任务")
+            return [
+                ActionEvent(
+                    event_id=new_id("act"),
+                    emitted_at=now,
+                    type="TNR_TASK_CREATED",
+                    track_id=event.track_id,
+                    cat_id=None,
+                    reason=f"未剪耳但身份未确认，待人工核验（confidence={n.confidence}）",
+                    payload={
+                        "confidence": n.confidence,
+                        "snapshot": event.evidence.best_frame_path,
+                        "needs_verification": True,
+                    },
+                    status="queued",
+                )
+            ]
+
         return [
             ActionEvent(
                 event_id=new_id("act"),
                 emitted_at=now,
                 type="TNR_TASK_CREATED",
                 track_id=event.track_id,
-                cat_id=event.cat.cat_id,
+                cat_id=cat_id,
                 reason=f"未剪耳，疑似未绝育（confidence={n.confidence}）",
                 payload={
                     "confidence": n.confidence,
                     "snapshot": event.evidence.best_frame_path,
-                    "cat_id": event.cat.cat_id,
+                    "cat_id": cat_id,
                 },
                 status="queued",
             )

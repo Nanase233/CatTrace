@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from catvision_contracts import (
     ActionEvent,
@@ -22,7 +22,7 @@ from catvision_contracts import (
     Votes,
 )
 
-TS = datetime(2026, 10, 22, 10, 0, 0, tzinfo=timezone.utc)
+TS = datetime(2026, 10, 22, 10, 0, 0, tzinfo=UTC)
 
 
 def sample_frame_packet(**over) -> FramePacket:
