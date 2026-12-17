@@ -643,29 +643,57 @@ const NEU_TEXT = {notched: '已剪耳 · 已绝育', intact: '未剪耳 · 未�
                   uncertain: '看不清 · 不下结论', nocat: '没有猫', cat: '—'};
 const NEU_SHORT = {notched: '已剪耳', intact: '未剪耳', uncertain: '看不清', nocat: '—', cat: ''};
 
-// 用轮询单帧代替 MJPEG 长连接：连接断了能自己恢复，不会永远卡在旧帧上
-function pull(){
-  const t = Date.now();
-  const url = '/frame.jpg?t=' + t;
-  const probe = new Image();
-  probe.onload = () => {
-    img.src = url;
-    lastOk = Date.now();
-    document.getElementById('link').textContent = '● 在线';
-    document.getElementById('link').style.color = '#2ecc71';
-    if (kstatus) kstatus.className = 'ok';
-  };
-  probe.onerror = () => {
-    document.getElementById('link').textContent = '● 断线重连中';
-    document.getElementById('link').style.color = '#e74c3c';
-    if (kstatus) { kstatus.className = ''; kstatus.textContent = '断线重连中…'; }
-  };
-  probe.src = url;
+// 用轮询单帧代替 MJPEG 长连接：连接断了能自己恢复，不会永远卡在旧帧上。
+// 现场 WiFi 带宽很紧：先看 /stats 的 frames，只有推理出了新帧才下载 /frame.jpg；
+// 同一时刻最多只允许一个图片请求在途，避免慢连接下请求越积越多、浏览器连接被占满。
+let pulling = false;
+let lastFrames = -1;
+let pullTimer = 0;
+
+function setLink(text, color, kioskClass, kioskText){
+  const link = document.getElementById('link');
+  link.textContent = text;
+  link.style.color = color;
+  if (kstatus) {
+    kstatus.className = kioskClass;
+    if (kioskText !== undefined) kstatus.textContent = kioskText;
+  }
 }
 
-async function tick(){
+function pull(){
+  if (pulling) return;
+  pulling = true;
+  const url = '/frame.jpg?t=' + Date.now();
+  clearTimeout(pullTimer);
+  img.onload = () => {
+    clearTimeout(pullTimer);
+    pulling = false;
+    lastOk = Date.now();
+    setLink('● 在线', '#2ecc71', 'ok');
+  };
+  img.onerror = () => {
+    clearTimeout(pullTimer);
+    pulling = false;
+    lastFrames = -1;  // 下一轮 /stats 再试这张
+    setLink('● 断线重连中', '#e74c3c', '', '断线重连中…');
+  };
+  pullTimer = setTimeout(() => {
+    if (!pulling) return;
+    img.onload = img.onerror = null;
+    img.src = '';
+    pulling = false;
+    lastFrames = -1;
+    setLink('● 加载超时，重试中', '#e74c3c', '', '画面加载超时，重试中…');
+  }, 8000);
+  img.src = url;
+}
+
+async function refresh(){
+  const ac = new AbortController();
+  const cut = setTimeout(() => ac.abort(), 5000);
   try{
-    const r = await fetch('/stats'); const d = await r.json();
+    const r = await fetch('/stats', {cache: 'no-store', signal: ac.signal});
+    const d = await r.json();
     const lab = document.getElementById('lab');
     lab.textContent = d.label === 'cat' ? 'CAT（是猫）' : 'NOT CAT（不是猫）';
     lab.className = d.label === 'cat' ? 'cat' : 'notcat';
@@ -708,13 +736,17 @@ async function tick(){
     document.getElementById('hist').innerHTML = d.history.map(h =>
       `<tr><td>${h.t.toFixed(1)}s</td><td class="${h.label}">${h.label.toUpperCase()}</td><td>${h.p_cat.toFixed(4)}</td><td class="${h.verdict}">${NEU_SHORT[h.verdict] || ''}</td></tr>`
     ).join('');
-  }catch(e){}
+
+    if (d.frames !== lastFrames) {  // 只有推理出新帧才拉图
+      lastFrames = d.frames;
+      pull();
+    }
+  }catch(e){}finally{ clearTimeout(cut); }
+  setTimeout(refresh, 600);
 }
 async function snap(){ await fetch('/snapshot', {method:'POST'}); alert('已保存到 /dev/shm/shots'); }
 
-setInterval(pull, 250);      // 画面 4 次/秒
-setInterval(tick, 1000);     // 数字 1 次/秒
-pull(); tick();
+refresh();
 </script></body></html>"""
 
 
