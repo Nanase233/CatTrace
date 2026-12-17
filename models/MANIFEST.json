@@ -22,8 +22,14 @@
           "input_size": 320,
           "size_mb": 12.14,
           "md5": "8c31927ed1f5960aedd9546b1eb02aad",
-          "use": "树莓派默认（CPU 推理）",
-          "fetch": "python scripts/fetch_yolo.py"
+          "use": "树莓派默认（CPU 推理）"
+        },
+        "yolov8n_640": {
+          "file": "yolov8n.onnx",
+          "input_size": 640,
+          "size_mb": 12.26,
+          "md5": "13dedf23b16f625a6c448cad52aef353",
+          "use": "cater 训练项目随附的 640 导出；输入尺寸由 CatDetector 从 ONNX 自动推断。实测 Pi4 约 2.39s/帧（320 int8 约 0.58s/帧），当前树莓派服务配置使用"
         }
       }
     },
@@ -77,6 +83,26 @@
           "trained_at": "2026-10-30",
           "recipe": "--aug legacy --erase 0.2（旧配方 + RandomErasing 0.2，其余不变）",
           "use": "候选，未设为默认。val acc 0.848 是 2026-10-30 对照里最高的一档，但同配方换种子 val acc 落在 0.696~0.848，提升在噪声内；建议先在站点实拍上做 A/B 再决定是否替换 v0"
+        },
+        "yolov8n_cls224_crop": {
+          "file": "tnr_best.onnx",
+          "meta": "tnr_best.onnx.json",
+          "input_size": 224,
+          "size_mb": 5.51,
+          "md5": "cd497cce2abb8c54b39240cfe03cf0d3",
+          "threshold": 0.5,
+          "band": 0.12,
+          "resize_scale": 1.0,
+          "mean": [0.0, 0.0, 0.0],
+          "std": [1.0, 1.0, 1.0],
+          "output_activation": "none",
+          "positive_index": 0,
+          "classes": ["cut", "normal"],
+          "val_top1": 0.785,
+          "test_acc": 0.875,
+          "trained_at": "2026-12-16",
+          "use": "cater 裁剪版（人工裁的猫脸/耳部 224 方形特写）yolov8n-cls。输出已带 softmax、类别顺序 [cut, normal]（下标 0=剪耳），靠同名 .json 的 output_activation/positive_index/resize_scale/mean/std 适配；当前树莓派服务配置使用（--no-tta）",
+          "caveat": "训练集是裁剪特写，而服务里喂的是整只猫 bbox 的裁剪，构图分布仍有差异；test 仅 32 张（±11pp）"
         }
       },
       "trained_at": "2026-10-26",
@@ -97,6 +123,23 @@
       "md5": "7fd6ed39804627e89b564e0585446821",
       "validated_on": "Raspberry Pi 4B / Debian 13 / onnxruntime 1.31.0 (aarch64, Python 3.13)",
       "note": "猫/非猫二分类，MobileNetV2 主干。Pi 上 4 线程 ≈119ms/帧；模型输出是 logits，用前必须 softmax"
+    },
+    "color": {
+      "owner": "猫脸模块（花色分类）",
+      "path": "models/",
+      "current": "color_best.onnx",
+      "runtime_class": "modules.catface.color_classifier:ColorClassifier",
+      "format": "onnx（单文件；输出已带 softmax 的 [1,7] 概率）",
+      "input": "float32 [1,3,224,224]，RGB，短边缩 224 → 中心裁 224 → /255，mean=0/std=1（无 ImageNet 归一化）",
+      "output": "float32 [1,7]，顺序 [Bicolor, Calico, Colorpoint, Mix, Orange, Solid, Tabby]",
+      "opset": 12,
+      "size_mb": 5.54,
+      "md5": "0f9c21b0dd7af272c9651af22b961ec1",
+      "val_top1": 0.9316,
+      "test_top1": 0.897,
+      "test_n": 321,
+      "trained_at": "2026-12-16",
+      "note": "cater cat_face 数据集（7 类 3210 张）yolov8n-cls 训练导出；已接入 pi_phone_demo --color-model，有猫时在 HUD 与 /stats 给出 color/p_color"
     }
   }
 }
